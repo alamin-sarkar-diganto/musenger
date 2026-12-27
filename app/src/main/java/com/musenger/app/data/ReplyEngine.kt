@@ -6,6 +6,7 @@ import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.util.Log
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebSettings
@@ -37,6 +38,26 @@ object ReplyEngine {
     private val webViews = mutableMapOf<String, WebView>()
     private val busy = mutableSetOf<String>()
     private val startedAt = mutableMapOf<Int, Long>()
+    private val warm = mutableSetOf<String>()
+    fun prewarm(agentId: String) {
+        if (!Store.connected(agentId) || agentId in busy) return
+        val wv = webViewFor(agentId) ?: return
+        eval(wv, composerJs) { res ->
+            if (res.startsWith("found")) warm.add(agentId)
+            else { warm.remove(agentId); wv.loadUrl("https://muse.ai/"); checkWarm(agentId, 0) }
+        }
+    }
+    private fun checkWarm(agentId: String, tries: Int) {
+        if (agentId in busy || tries > 25) return
+        val wv = webViews[agentId] ?: return
+        main.postDelayed({ eval(wv, composerJs) { res ->
+            if (res.startsWith("found")) { warm.add(agentId); Log.d("MusengerPipe", "$agentId warm") }
+            else checkWarm(agentId, tries + 1) } }, 800)
+    }
+    private fun keepAlive() {
+        Store.agents.filter { Store.connected(it.id) && it.id !in busy }.forEach { prewarm(it.id) }
+        main.postDelayed({ keepAlive() }, 30000)
+    }
 
     fun retry(messageId: Int) {
         var any = false
@@ -52,13 +73,17 @@ object ReplyEngine {
 
     private fun stage(execId: Int, name: String) {
         val t0 = startedAt[execId] ?: SystemClock.elapsedRealtime()
-        val sec = ((SystemClock.elapsedRealtime() - t0) / 1000).toInt()
-        setState(execId, "SENDING:$name ${sec}s")
+        val ms = SystemClock.elapsedRealtime() - t0
+        Log.d("MusengerPipe", "exec$execId $name ${ms}ms")
+        val label = if (ms < 1000) "${ms}ms" else String.format("%.1fs", ms / 1000.0)
+        setState(execId, "SENDING:$name $label")
     }
 
     fun init(context: Context) {
         appContext = context.applicationContext
-        main.postDelayed({ processAll() }, 1500)
+        Store.agents.filter { Store.connected(it.id) }.forEach { prewarm(it.id) }
+        main.postDelayed({ keepAlive() }, 30000)
+        processAll()
     }
 
     fun processAll() {
@@ -129,8 +154,10 @@ object ReplyEngine {
         startedAt[exec.id] = SystemClock.elapsedRealtime()
         stage(exec.id, "start")
         val text = Store.plain(msg.text)
+        if (agentId in warm) { inject(wv, exec.id, agentId, msg.conversationId, msg.id, text, attempt = 0); return }
         eval(wv, composerJs) { result ->
             if (result.startsWith("found")) {
+                warm.add(agentId)
                 inject(wv, exec.id, agentId, msg.conversationId, msg.id, text, attempt = 0)
             } else {
                 stage(exec.id, "loading page")
@@ -143,7 +170,7 @@ object ReplyEngine {
     private fun finish(agentId: String, execId: Int = -1) {
         busy.remove(agentId)
         if (execId >= 0) startedAt.remove(execId)
-        main.postDelayed({ process(agentId) }, 400)
+        main.post { process(agentId) }
     }
 
     private fun failOrRetry(wv: WebView, execId: Int, agentId: String, convId: String,
@@ -236,7 +263,7 @@ object ReplyEngine {
                 failOrRetry(wv, execId, agentId, convId, msgId, text, attempt, "composer fill failed")
                 return@eval
             }
-            main.postDelayed({ submit(wv, execId, agentId, convId, msgId, text, attempt) }, 350)
+            main.postDelayed({ submit(wv, execId, agentId, convId, msgId, text, attempt) }, 120)
         }
     }
 
@@ -279,7 +306,7 @@ object ReplyEngine {
             setState(execId, "SENT_WAITING_REPLY")
             main.postDelayed(
                 { pollReply(wv, execId, agentId, convId, msgId, text, tries = 0, last = "", stable = 0) },
-                1200,
+                300,
             )
         }
     }
@@ -315,23 +342,23 @@ object ReplyEngine {
             when {
                 candidate.length >= 2 && newStable >= 1 && !streaming -> {
                     Store.addAgentReply(agentId, convId, msgId, candidate)
-                    setState(execId, "REPLIED")
+                    warm.add(agentId); setState(execId, "REPLIED")
                     finish(agentId, execId)
                 }
-                tries >= 50 -> {
+                tries >= 150 -> {
                     if (candidate.length >= 2) {
                         Store.addAgentReply(agentId, convId, msgId, candidate)
-                        setState(execId, "REPLIED")
+                        warm.add(agentId); setState(execId, "REPLIED")
                     } else {
                         setState(execId, "UNKNOWN:reply timeout 60s (tap label to retry)")
                     }
                     finish(agentId, execId)
                 }
                 else -> {
-                    if (tries % 8 == 0) stage(execId, "waiting reply")
+                    if (tries % 25 == 0) stage(execId, "waiting reply")
                     main.postDelayed(
                         { pollReply(wv, execId, agentId, convId, msgId, sentText, tries + 1, candidate, newStable) },
-                        1200,
+                        400,
                     )
                 }
             }

@@ -72,7 +72,7 @@ object Store {
         }
         if (a.sessionNo == null) update(a.copy(sessionNo = n))
         setSession(n, true)
-        ReplyEngine.process(agentId)
+        ReplyEngine.prewarm(agentId); ReplyEngine.process(agentId)
     }
 
     fun addSession() {
