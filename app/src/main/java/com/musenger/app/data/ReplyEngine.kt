@@ -5,6 +5,8 @@ import android.content.Context
 import android.graphics.Color
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -34,10 +36,29 @@ object ReplyEngine {
     private var appContext: Context? = null
     private val webViews = mutableMapOf<String, WebView>()
     private val busy = mutableSetOf<String>()
+    private val startedAt = mutableMapOf<Int, Long>()
+
+    fun retry(messageId: Int) {
+        var any = false
+        Store.executions.indices.forEach { i ->
+            val e = Store.executions[i]
+            if (e.messageId == messageId &&
+                (e.state.startsWith("FAILED") || e.state.startsWith("UNKNOWN"))) {
+                Store.executions[i] = e.copy(state = "QUEUED"); any = true
+            }
+        }
+        if (any) { Persistence.save(); processAll() }
+    }
+
+    private fun stage(execId: Int, name: String) {
+        val t0 = startedAt[execId] ?: SystemClock.elapsedRealtime()
+        val sec = ((SystemClock.elapsedRealtime() - t0) / 1000).toInt()
+        setState(execId, "SENDING:$name ${sec}s")
+    }
 
     fun init(context: Context) {
         appContext = context.applicationContext
-        main.postDelayed({ processAll() }, 3000)
+        main.postDelayed({ processAll() }, 1500)
     }
 
     fun processAll() {
@@ -85,6 +106,9 @@ object ReplyEngine {
                 .replace(Regex("""Version/\d+(?:\.\d+)*\s+"""), "")
         }
         wv.webViewClient = WebViewClient()
+        wv.measure(View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(1920, View.MeasureSpec.EXACTLY))
+        wv.layout(0, 0, 1080, 1920)
         webViews[agentId] = wv
         return wv
     }
@@ -102,15 +126,36 @@ object ReplyEngine {
             setState(exec.id, "FAILED:engine not ready"); return
         }
         busy.add(agentId)
-        setState(exec.id, "SENDING")
+        startedAt[exec.id] = SystemClock.elapsedRealtime()
+        stage(exec.id, "start")
         val text = Store.plain(msg.text)
-        wv.loadUrl("https://muse.ai/")
-        waitForComposer(wv, exec.id, agentId, msg.conversationId, msg.id, text, tries = 0)
+        eval(wv, composerJs) { result ->
+            if (result.startsWith("found")) {
+                inject(wv, exec.id, agentId, msg.conversationId, msg.id, text, attempt = 0)
+            } else {
+                stage(exec.id, "loading page")
+                wv.loadUrl("https://muse.ai/")
+                waitForComposer(wv, exec.id, agentId, msg.conversationId, msg.id, text, tries = 0, attempt = 0)
+            }
+        }
     }
 
-    private fun finish(agentId: String) {
+    private fun finish(agentId: String, execId: Int = -1) {
         busy.remove(agentId)
-        main.postDelayed({ process(agentId) }, 1500)
+        if (execId >= 0) startedAt.remove(execId)
+        main.postDelayed({ process(agentId) }, 400)
+    }
+
+    private fun failOrRetry(wv: WebView, execId: Int, agentId: String, convId: String,
+        msgId: Int, text: String, attempt: Int, reason: String) {
+        if (attempt == 0) {
+            stage(execId, "retrying")
+            wv.loadUrl("https://muse.ai/")
+            waitForComposer(wv, execId, agentId, convId, msgId, text, tries = 0, attempt = 1)
+        } else {
+            setState(execId, "FAILED:$reason (tap label to retry)")
+            finish(agentId, execId)
+        }
     }
 
     private fun eval(wv: WebView, js: String, cb: (String) -> Unit) {
@@ -124,35 +169,43 @@ object ReplyEngine {
 
     private val composerJs = """
         (function(){
-          var els=[].slice.call(document.querySelectorAll('textarea,[contenteditable="true"],[role="textbox"]'));
-          var vis=els.filter(function(e){var r=e.getBoundingClientRect();return r.width>80&&r.height>18&&r.bottom>0;});
+          var body=(document.body?document.body.innerText:'').toLowerCase();
+          var els=[].slice.call(document.querySelectorAll('textarea,[contenteditable="true"],[role="textbox"],input[type="text"]'));
+          var vis=els.filter(function(e){var r=e.getBoundingClientRect();
+            var hint=((e.getAttribute('placeholder')||'')+' '+(e.getAttribute('aria-label')||'')).toLowerCase();
+            return r.width>60&&r.height>14&&r.bottom>0&&!e.disabled&&hint.indexOf('search')<0;});
           vis.sort(function(a,b){return b.getBoundingClientRect().bottom-a.getBoundingClientRect().bottom;});
-          return vis.length?('found:'+vis[0].tagName):'none';
+          if(vis.length) return 'found:'+vis[0].tagName;
+          if(body.indexOf('log in')>=0||body.indexOf('sign in')>=0||body.indexOf('continue with')>=0) return 'login';
+          return 'none';
         })()
     """.trimIndent()
 
     private fun waitForComposer(
         wv: WebView, execId: Int, agentId: String, convId: String,
-        msgId: Int, text: String, tries: Int,
+        msgId: Int, text: String, tries: Int, attempt: Int,
     ) {
         eval(wv, composerJs) { result ->
             when {
-                result.startsWith("found") -> inject(wv, execId, agentId, convId, msgId, text)
-                tries >= 20 -> {
-                    setState(execId, "FAILED:composer not found (login/page check koro)")
-                    finish(agentId)
+                result.startsWith("found") -> inject(wv, execId, agentId, convId, msgId, text, attempt)
+                result == "login" && tries >= 4 -> {
+                    setState(execId, "FAILED:session login expired, login again")
+                    finish(agentId, execId)
                 }
-                else -> main.postDelayed(
-                    { waitForComposer(wv, execId, agentId, convId, msgId, text, tries + 1) },
-                    2000,
-                )
+                tries >= 20 -> failOrRetry(wv, execId, agentId, convId, msgId, text, attempt, "composer not found")
+                else -> {
+                    if (tries % 4 == 0) stage(execId, "waiting composer")
+                    main.postDelayed(
+                        { waitForComposer(wv, execId, agentId, convId, msgId, text, tries + 1, attempt) }, 600)
+                }
             }
         }
     }
 
     private fun inject(
-        wv: WebView, execId: Int, agentId: String, convId: String, msgId: Int, text: String,
+        wv: WebView, execId: Int, agentId: String, convId: String, msgId: Int, text: String, attempt: Int,
     ) {
+        stage(execId, "writing")
         val quoted = JSONObject.quote(text)
         val js = """
         (function(){
@@ -179,18 +232,18 @@ object ReplyEngine {
         })()
         """.trimIndent()
         eval(wv, js) { result ->
-            if (!result.startsWith("filled")) {
-                setState(execId, "FAILED:composer fill failed ($result)")
-                finish(agentId)
+            if (!result.startsWith("filled") || result == "filled:0") {
+                failOrRetry(wv, execId, agentId, convId, msgId, text, attempt, "composer fill failed")
                 return@eval
             }
-            main.postDelayed({ submit(wv, execId, agentId, convId, msgId, text) }, 800)
+            main.postDelayed({ submit(wv, execId, agentId, convId, msgId, text, attempt) }, 350)
         }
     }
 
     private fun submit(
-        wv: WebView, execId: Int, agentId: String, convId: String, msgId: Int, text: String,
+        wv: WebView, execId: Int, agentId: String, convId: String, msgId: Int, text: String, attempt: Int,
     ) {
+        stage(execId, "submitting")
         val js = """
         (function(){
           var btns=[].slice.call(document.querySelectorAll('button,[role="button"]'));
@@ -220,14 +273,13 @@ object ReplyEngine {
         """.trimIndent()
         eval(wv, js) { result ->
             if (result == "no-send") {
-                setState(execId, "FAILED:send button not found")
-                finish(agentId)
+                failOrRetry(wv, execId, agentId, convId, msgId, text, attempt, "send button not found")
                 return@eval
             }
             setState(execId, "SENT_WAITING_REPLY")
             main.postDelayed(
                 { pollReply(wv, execId, agentId, convId, msgId, text, tries = 0, last = "", stable = 0) },
-                3000,
+                1200,
             )
         }
     }
@@ -261,24 +313,27 @@ object ReplyEngine {
             val streaming = obj?.optBoolean("stop") ?: false
             val newStable = if (candidate.isNotEmpty() && candidate == last) stable + 1 else 0
             when {
-                candidate.length >= 2 && newStable >= 2 && !streaming -> {
+                candidate.length >= 2 && newStable >= 1 && !streaming -> {
                     Store.addAgentReply(agentId, convId, msgId, candidate)
                     setState(execId, "REPLIED")
-                    finish(agentId)
+                    finish(agentId, execId)
                 }
-                tries >= 90 -> {
+                tries >= 50 -> {
                     if (candidate.length >= 2) {
                         Store.addAgentReply(agentId, convId, msgId, candidate)
                         setState(execId, "REPLIED")
                     } else {
-                        setState(execId, "UNKNOWN:reply timeout, session e check koro")
+                        setState(execId, "UNKNOWN:reply timeout 60s (tap label to retry)")
                     }
-                    finish(agentId)
+                    finish(agentId, execId)
                 }
-                else -> main.postDelayed(
-                    { pollReply(wv, execId, agentId, convId, msgId, sentText, tries + 1, candidate, newStable) },
-                    2500,
-                )
+                else -> {
+                    if (tries % 8 == 0) stage(execId, "waiting reply")
+                    main.postDelayed(
+                        { pollReply(wv, execId, agentId, convId, msgId, sentText, tries + 1, candidate, newStable) },
+                        1200,
+                    )
+                }
             }
         }
     }

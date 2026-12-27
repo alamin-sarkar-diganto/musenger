@@ -189,11 +189,11 @@ object Store {
             val name = identity(e.agentId).name
             val state = when {
                 e.state == "QUEUED" -> if (connected(e.agentId)) "queued" else "queued (login lagbe)"
-                e.state == "SENDING" -> "sending…"
+                e.state.startsWith("SENDING") -> e.state.removePrefix("SENDING:").ifEmpty { "sending…" }
                 e.state == "SENT_WAITING_REPLY" -> "sent, reply ashtese…"
                 e.state == "REPLIED" -> "replied ✓"
-                e.state.startsWith("FAILED") -> "failed"
-                e.state.startsWith("UNKNOWN") -> "unknown"
+                e.state.startsWith("FAILED") -> "failed: " + e.state.removePrefix("FAILED:")
+                e.state.startsWith("UNKNOWN") -> "unknown: " + e.state.removePrefix("UNKNOWN:")
                 else -> e.state.lowercase()
             }
             "$name: $state"
