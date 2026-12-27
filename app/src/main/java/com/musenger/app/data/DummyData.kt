@@ -106,9 +106,9 @@ object Store {
         return id
     }
 
-    fun createGroup(name: String, memberIds: List<String>): String {
-        val id = "group_${conversations.size}"
-        conversations.add(0, Conversation(id, name, true, listOf(ME) + memberIds, "Group created locally", null, "Now"))
+    fun createGroup(name: String, memberIds: List<String>, themeId: String = "midnight"): String {
+        val id = "group_${nextId++}"
+        conversations.add(0, Conversation(id, name, true, listOf(ME) + memberIds.distinct(), "Group created locally", null, "Now", themeId = themeId))
         Persistence.save()
         return id
     }
@@ -151,14 +151,21 @@ object Store {
     /** Mention router: one queued execution per mentioned agent. No auto-send. */
     fun route(message: Message) {
         val ids = Regex("<@([a-z0-9_]+)>").findAll(message.text).map { it.groupValues[1] }.toSet()
+        val members = conversation(message.conversationId)?.memberIds ?: emptyList()
+        val memberAgents = agents.filter { it.id in members }.map { it.id }
         val targets = when {
-            EVERYONE in ids -> agents.map { it.id }
-            ids.isNotEmpty() -> ids.filter { id -> agents.any { it.id == id } }
-            else -> conversation(message.conversationId)?.memberIds?.filter { id -> agents.any { it.id == id } } ?: emptyList()
+            EVERYONE in ids -> memberAgents
+            ids.isNotEmpty() -> ids.filter { it in memberAgents }
+            else -> memberAgents
         }
         targets.distinct().forEach { agentId ->
             executions.add(Execution(nextId++, message.id, agentId, "QUEUED"))
         }
+    }
+
+    fun setGroupTheme(conversationId: String, themeId: String) {
+        val i = conversations.indexOfFirst { it.id == conversationId }
+        if (i >= 0) { conversations[i] = conversations[i].copy(themeId = themeId); Persistence.save() }
     }
 
     fun markRead(conversationId: String) {

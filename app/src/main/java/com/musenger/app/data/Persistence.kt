@@ -66,7 +66,7 @@ object Persistence {
                                 o.getString("id"), o.optString("title"), o.getBoolean("isGroup"),
                                 members, o.optString("preview"),
                                 if (o.has("previewSenderId") && !o.isNull("previewSenderId")) o.getString("previewSenderId") else null,
-                                o.optString("time"), o.optInt("unread"),
+                                o.optString("time"), o.optInt("unread"), o.optString("themeId", "midnight"),
                             )
                         )
                     }
@@ -128,7 +128,7 @@ object Persistence {
                         put("id", c.id); put("title", c.title); put("isGroup", c.isGroup)
                         put("memberIds", JSONArray(c.memberIds)); put("preview", c.preview)
                         c.previewSenderId?.let { put("previewSenderId", it) }
-                        put("time", c.time); put("unread", c.unread)
+                        put("time", c.time); put("unread", c.unread); put("themeId", c.themeId)
                     })
                 }
             })
@@ -150,7 +150,9 @@ object Persistence {
                     })
                 }
             })
-            f.writeText(root.toString())
+            val tmp = File(f.parentFile, f.name + ".tmp")
+            tmp.writeText(root.toString())
+            if (!tmp.renameTo(f)) { f.writeText(root.toString()); tmp.delete() }
         }
     }
 }

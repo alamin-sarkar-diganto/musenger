@@ -32,6 +32,7 @@ data class Conversation(
     val previewSenderId: String? = null,
     val time: String,
     val unread: Int = 0,
+    val themeId: String = "midnight",
 )
 
 enum class Delivery(val label: String) {

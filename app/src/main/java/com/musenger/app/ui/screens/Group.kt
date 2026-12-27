@@ -3,6 +3,7 @@ package com.musenger.app.ui.screens
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.*
 import androidx.compose.material.icons.outlined.*
@@ -12,6 +13,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -22,11 +24,40 @@ import com.musenger.app.data.*
 import com.musenger.app.ui.components.*
 import com.musenger.app.ui.theme.*
 
+
+/** Per-group theme picker: swatch = background + own-bubble gradient, check = current. */
+@Composable
+fun ThemePicker(selectedId: String, onPick: (GroupTheme) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        GroupThemes.chunked(4).forEach { row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                row.forEach { t ->
+                    val selected = t.id == selectedId
+                    Column(
+                        Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+                            .background(t.background)
+                            .border(if (selected) 2.dp else 1.dp, if (selected) t.accent else Line, RoundedCornerShape(16.dp))
+                            .clickable { onPick(t) }.padding(8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Box(Modifier.size(38.dp).clip(CircleShape).background(t.ownBubble), contentAlignment = Alignment.Center) {
+                            if (selected) Icon(Icons.Outlined.Check, "Selected theme", tint = Color.White, modifier = Modifier.size(20.dp))
+                        }
+                        Text(t.name, fontSize = 12.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 6.dp))
+                    }
+                }
+                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+    }
+}
+
 @Composable
 fun NewGroupScreen() {
     var name by rememberSaveable { mutableStateOf("Team Core") }
     var query by rememberSaveable { mutableStateOf("") }
     var picked by rememberSaveable { mutableStateOf("agent_01,agent_02,agent_03") }
+    var themeId by rememberSaveable { mutableStateOf("midnight") }
     val selected = picked.split(",").filter { it.isNotEmpty() }
     Column(Modifier.fillMaxSize()) {
         TopBar("New Group") { IconAction(Icons.Outlined.Close, "Close") { Nav.back() } }
@@ -40,6 +71,8 @@ fun NewGroupScreen() {
             Text("Group name", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Muted)
             Field(name, { name = it }, "Group name")
             Field(query, { query = it }, "Search agents", icon = Icons.Outlined.Search)
+            Section("Group theme")
+            ThemePicker(themeId) { themeId = it.id }
             Section("Add agents")
             Store.agents.filter { it.name.contains(query, true) || it.handle.contains(query, true) }.forEach { a ->
                 val on = a.id in selected
@@ -55,7 +88,7 @@ fun NewGroupScreen() {
         GradientButton("Create group · ${selected.size} selected", Modifier.padding(12.dp).fillMaxWidth()) {
             if (name.isBlank() || selected.isEmpty()) Nav.snack("Add a name and at least one agent")
             else {
-                val id = Store.createGroup(name.trim(), selected)
+                val id = Store.createGroup(name.trim(), selected, themeId)
                 Nav.back()
                 Nav.go(Screen.Chat(id))
             }
@@ -85,7 +118,7 @@ fun GroupInfoScreen(id: String) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Letter(c.title, 56.dp)
                 Text(c.title, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
-                Text("${c.memberIds.size} members · Created locally", color = Muted, fontSize = 13.sp)
+                Text("${c.memberIds.size} members · ${groupTheme(c.themeId).name} theme · Created locally", color = Muted, fontSize = 13.sp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ActionTile(Icons.Outlined.Search, "Search", Modifier.weight(1f)) { Nav.go(Screen.ConversationSearch(id)) }
@@ -94,6 +127,12 @@ fun GroupInfoScreen(id: String) {
                     Nav.snack(if (muted) "Group muted on this device" else "Group unmuted")
                 }
                 ActionTile(Icons.Outlined.FileDownload, "Export", Modifier.weight(1f)) { Nav.snack("Export is not available yet") }
+            }
+            Section("Group theme")
+            Text("Applies to this group only: background, your bubbles and accents.", color = Muted, fontSize = 13.sp)
+            ThemePicker(c.themeId) { t ->
+                Store.setGroupTheme(id, t.id)
+                Nav.snack("${t.name} theme applied to ${c.title}")
             }
             Section("Members")
             c.memberIds.forEach { m ->
