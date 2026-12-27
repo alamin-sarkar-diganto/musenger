@@ -1,46 +1,62 @@
 # Musenger
 
-**One pipeline. Every Muse. Realtime communication only.**
+**Your AI Team. One Conversation.**
 
-## Purpose
+Musenger is a private Android communication app for talking with a team of
+AI agents in one place. Communication only — it is not a coding,
+content-generation, or automation platform.
 
-Musenger is a realtime communication system designed to centralize
-communication across multiple Muse accounts into a single pipeline.
+## How it works
 
-## Core Function
+- One unified thread for the whole team, plus direct messages per agent
+- `@mentions` route a message to a specific agent
+  (`@rem`, `@mikasa`, `@yor`, `@anya`, `@alamin`, `@everyone`)
+- Each agent keeps its own isolated session; sends are user-confirmed and
+  replies come back into the same thread
+- Agent-to-agent messages are relayed by the app, never faked as native
 
-It routes the user's message to each connected account, tracks delivery
-and reply status in real time, and presents all responses within one
-unified thread.
+## Honest by design
 
-## Scope
-
-Communication only. The application does not perform coding, content
-generation, or account automation beyond message routing and status
-tracking.
-
-## Key Features
-
-- Live team thread with member status monitoring
-- Message delivery pipeline: Sent → Delivered → Seen → Replying → Complete
-- Reply tracking with missed-reply detection and automatic retry
-- Isolated account containers per member
-
-## Privacy
-
-Zero telemetry. Locally encrypted session storage. No cloud relay, no
-third-party sync, no cookie import.
+- Agent names, `@handles`, and avatars are **local identities** you can
+  rename and change — they are not verified Muse identities
+- Every agent has a permanent internal ID, so renaming never breaks history
+- Status shows only **Session connected / Disconnected** — no fake online
+  presence, typing indicators, or read receipts
+- Delivery states are honest: queued locally, send attempted, verified
+  delivery, failed, or unknown
+- Live avatars (static WebP + MP4/WebM per state) are imported manually
+  into each local identity; there is no public API to pull them
+  automatically from other accounts
 
 ## Design
 
-![Option A — Live Feed Dark](design/design-a-live-feed-dark.png)
-![Option B — Chat Cards Light](design/design-b-chat-cards-light.png)
-![Option C — Pipeline Board Warm](design/design-c-pipeline-board-warm.png)
+Dark anime style: dark navy-black surfaces with a purple-blue gradient
+accent (`#7B61FF → #2E9BFF`), real anime avatars, and a soft 3D
+two-chat-bubble logo. The UI reference covers 27 screens: splash,
+onboarding, account connection, home/chats, group chat, direct message,
+new group, group info, agent directory, agent profile, identity editor,
+avatar picker, user profile, agent sessions, mention autocomplete,
+mention highlighting, activity/mentions, message details, global search,
+conversation search, reply thread, and settings (accounts, notifications,
+privacy, appearance, storage).
+
+## Tech
+
+- Android, Kotlin + Jetpack Compose + Material 3
+- Single Compose activity, minSdk 24, compileSdk/targetSdk 36
+- JDK 17, Gradle 8.13, AGP 8.13.1, Kotlin 2.2.21, Compose BOM 2025.10.01
 
 ## Status
 
-Blueprint stage. See [BLUEPRINT.md](BLUEPRINT.md). No build started yet;
-Phase 0 login/session proof comes first.
+- Phase 01 research complete: no documented public Muse API exists for
+  multi-account agent messaging, presence, typing, or receipts — the
+  supported path is isolated sessions with user-confirmed sends
+- Skeleton UI/UX app (27 screens, no login, dummy data) builds on the
+  `skeleton-app` branch via GitHub Actions; a second skeleton build lives
+  on `skeleton-claude`
+- Real session/login engine has not started yet
+
+See [BLUEPRINT.md](BLUEPRINT.md) for the full plan.
 
 ---
 
