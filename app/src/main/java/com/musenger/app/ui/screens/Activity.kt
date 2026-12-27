@@ -33,13 +33,13 @@ private data class Event(
 @Composable
 fun FeedScreen() {
     var tab by rememberSaveable { mutableStateOf(1) }
-    val events = listOf(
-        Event("agent_01", "Team Core", "<@user_01> report ready", "10:16", true, TEAM, 2),
-        Event("agent_02", "Team Core", "<@user_01> audit done", "09:52", true, TEAM, 4),
-        Event("agent_03", "Release Room", "<@everyone> design v2", "09:31", false, "release"),
-        Event("agent_04", "Direct message", "QA checklist update", "Yesterday", false, "dm_agent_04"),
-        Event("agent_01", "Team Core", "Phase gate clear", "Yesterday", false, TEAM),
-    )
+    val events = Store.messages.reversed().map { m ->
+        Event(
+            m.senderId,
+            Store.conversation(m.conversationId)?.title?.ifEmpty { "Direct message" } ?: "Direct message",
+            m.text, m.time, m.text.contains("<@"), m.conversationId, m.id,
+        )
+    }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("Activity", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
@@ -61,6 +61,15 @@ fun FeedScreen() {
                     }
                 }
             }
+            if (events.isEmpty()) Note("No activity yet. Send a message with @mention, queued tasks will show here.")
+            Store.executions.reversed().forEach { e ->
+                val agent = Store.identity(e.agentId)
+                PersonRow(agent.name, "Queued task · ${e.state}", { Avatar(e.agentId, 40.dp) },
+                    { Nav.go(Screen.SessionLogin(e.agentId)) }) {
+                    Pill(if (Store.connected(e.agentId)) "Connected" else "Login needed",
+                        if (Store.connected(e.agentId)) Good else Warn)
+                }
+            }
             Note("Event history is local. No fabricated read or presence events.")
         }
         BottomNav(Screen.Feed)
@@ -72,13 +81,15 @@ fun DetailsScreen(messageId: Int) {
     val m = Store.message(messageId) ?: return
     val conversation = Store.conversation(m.conversationId)
     val recipients = (conversation?.memberIds ?: listOf(ME, "agent_01")).filter { it != m.senderId }
-    // Messages typed in this demo were never sent anywhere, so they stay "Queued locally".
-    fun state(id: String): Delivery = when {
-        Store.sentThisSession(m.id) -> Delivery.QUEUED
-        id == "agent_01" -> Delivery.VERIFIED
-        id == "agent_02" -> Delivery.ATTEMPTED
-        id == "agent_03" -> Delivery.QUEUED
-        else -> Delivery.UNKNOWN
+    fun state(id: String): Delivery {
+        val e = Store.executions.lastOrNull { it.messageId == m.id && it.agentId == id }
+        return when (e?.state) {
+            "QUEUED" -> Delivery.QUEUED
+            "ATTEMPTED" -> Delivery.ATTEMPTED
+            "VERIFIED" -> Delivery.VERIFIED
+            "FAILED" -> Delivery.FAILED
+            else -> Delivery.UNKNOWN
+        }
     }
     Column(Modifier.fillMaxSize()) {
         TopBar("Message Details")

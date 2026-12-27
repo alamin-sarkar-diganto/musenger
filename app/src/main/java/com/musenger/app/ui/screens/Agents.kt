@@ -172,7 +172,7 @@ private fun IdentityForm(id: String, isUser: Boolean) {
                         ),
                     )
                     Nav.back()
-                    Nav.snack("Saved on this device (demo, in memory)")
+                    Nav.snack("Saved on this device")
                 }
             }
         }
@@ -229,7 +229,7 @@ fun AvatarPickerScreen(id: String) {
                     row.forEach { color ->
                         Box(
                             Modifier.weight(1f).aspectRatio(1.4f).clip(RoundedCornerShape(14.dp)).background(Color(color))
-                                .clickable { Nav.snack("Demo build: device photos are not accessed") },
+                                .clickable { Nav.snack("Device photos are not accessed yet") },
                             contentAlignment = Alignment.Center,
                         ) { Icon(Icons.Outlined.Image, "Photo", tint = Color.White) }
                     }

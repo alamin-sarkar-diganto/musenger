@@ -31,7 +31,7 @@ fun NewGroupScreen() {
     Column(Modifier.fillMaxSize()) {
         TopBar("New Group") { IconAction(Icons.Outlined.Close, "Close") { Nav.back() } }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(Modifier.fillMaxWidth().clickable { Nav.snack("Group avatar picking is not part of this demo") }, horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.fillMaxWidth().clickable { Nav.snack("Group avatar picking is not available yet") }, horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(Modifier.size(64.dp).clip(CircleShape).background(Card2).border(1.dp, Line, CircleShape), contentAlignment = Alignment.Center) {
                     Icon(Icons.Outlined.Group, null, tint = Mention, modifier = Modifier.size(30.dp))
                 }
@@ -80,7 +80,7 @@ fun GroupInfoScreen(id: String) {
     var mentionsOnly by rememberSaveable { mutableStateOf(true) }
     var muted by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
-        TopBar("Group Info") { IconAction(Icons.Outlined.Edit, "Edit") { Nav.snack("Group editing is not part of this demo") } }
+        TopBar("Group Info") { IconAction(Icons.Outlined.Edit, "Edit") { Nav.snack("Group editing is not available yet") } }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Letter(c.title, 56.dp)
@@ -91,9 +91,9 @@ fun GroupInfoScreen(id: String) {
                 ActionTile(Icons.Outlined.Search, "Search", Modifier.weight(1f)) { Nav.go(Screen.ConversationSearch(id)) }
                 ActionTile(Icons.Outlined.NotificationsNone, if (muted) "Unmute" else "Mute", Modifier.weight(1f)) {
                     muted = !muted
-                    Nav.snack(if (muted) "Group muted (local demo)" else "Group unmuted (local demo)")
+                    Nav.snack(if (muted) "Group muted on this device" else "Group unmuted")
                 }
-                ActionTile(Icons.Outlined.FileDownload, "Export", Modifier.weight(1f)) { Nav.snack("Demo build: nothing was exported") }
+                ActionTile(Icons.Outlined.FileDownload, "Export", Modifier.weight(1f)) { Nav.snack("Export is not available yet") }
             }
             Section("Members")
             c.memberIds.forEach { m ->

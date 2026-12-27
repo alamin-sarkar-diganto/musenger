@@ -22,7 +22,7 @@ import com.musenger.app.data.*
 import com.musenger.app.ui.components.*
 import com.musenger.app.ui.theme.*
 
-/** Demo preferences. In memory only; theme and accent only show selection. */
+/** Local preferences. Theme and accent currently show selection only. */
 private object Prefs {
     var group by mutableStateOf(true)
     var direct by mutableStateOf(true)
@@ -58,10 +58,10 @@ fun SettingsScreen() {
                 item(Icons.Outlined.NotificationsNone, "Notifications", "Mentions & messages") { Nav.go(Screen.Notifications) }
                 item(Icons.Outlined.DarkMode, "Appearance", "Dark · Purple-blue accent") { Nav.go(Screen.Appearance) }
                 item(Icons.Outlined.Lock, "Privacy", "Local data & diagnostics") { Nav.go(Screen.Privacy) }
-                item(Icons.Outlined.Fingerprint, "App Lock", "Biometric") { Nav.info("App Lock", "Demo build: no biometric lock is active.") }
+                item(Icons.Outlined.Fingerprint, "App Lock", "Biometric") { Nav.info("App Lock", "No biometric lock is active yet.") }
                 item(Icons.Outlined.Storage, "Storage", "History, avatars, cache") { Nav.go(Screen.Storage) }
-                item(Icons.Outlined.Archive, "Backup and Restore", "Export / import") { Nav.info("Backup and Restore", "Demo build: nothing is exported or imported.") }
-                item(Icons.Outlined.Info, "About Musenger", "Version & licenses") { Nav.info("Musenger", "Version 0.1.0-skeleton. UI demo only, no network and no account connection.") }
+                item(Icons.Outlined.Archive, "Backup and Restore", "Export / import") { Nav.info("Backup and Restore", "Export/import is not available yet. Local data is stored on this device.") }
+                item(Icons.Outlined.Info, "About Musenger", "Version & licenses") { Nav.info("Musenger", "Version 0.1.0-engine. Manual email-code login per agent, local persistence, mention routing queue.") }
             }
         }
         BottomNav(Screen.Settings)
@@ -72,7 +72,7 @@ fun SettingsScreen() {
 fun AccountsScreen() {
     fun add() {
         Store.addSession()
-        Nav.snack("Demo: empty local session added, nothing signed in")
+        Nav.snack("Empty session added. Login manually to connect it.")
     }
     Column(Modifier.fillMaxSize()) {
         TopBar("Accounts", "Multiple Muse sessions") { IconAction(Icons.Outlined.Add, "Add account") { add() } }
@@ -132,23 +132,23 @@ fun PrivacyScreen() {
                 Panel {
                     SwitchRow(Icons.Outlined.Fingerprint, "Biometric app lock", "Require fingerprint to open", Prefs.biometric) {
                         Prefs.biometric = it
-                        Nav.snack("Demo only: no lock is enforced")
+                        Nav.snack("No lock is enforced yet")
                     }
                     SwitchRow(Icons.Outlined.Lock, "Local data protection", "Encrypted on-device storage", Prefs.protection) {
                         Prefs.protection = it
-                        Nav.snack("Demo only: nothing is stored or encrypted")
+                        Nav.snack("Stored locally on this device, not encrypted yet")
                     }
                     SettingRow(Icons.Outlined.VerifiedUser, "Session security", "Isolated account containers", { Nav.go(Screen.Sessions) })
                 }
                 Panel {
-                    SettingRow(Icons.Outlined.Timeline, "Privacy diagnostics", "Check what stays local", { Nav.info("Diagnostics", "This demo has no network permission and keeps data in memory only.") })
-                    SettingRow(Icons.Outlined.FileDownload, "Export my data", "Chats, identities, settings", { Nav.snack("Demo build: nothing was exported") })
+                    SettingRow(Icons.Outlined.Timeline, "Privacy diagnostics", "Check what stays local", { Nav.info("Diagnostics", "Network is used only inside the manual login session. Chats and identities stay on this device.") })
+                    SettingRow(Icons.Outlined.FileDownload, "Export my data", "Chats, identities, settings", { Nav.snack("Export is not available yet") })
                 }
                 Note("No telemetry. No cloud sync. No relay server in this design.", Icons.Outlined.VerifiedUser)
             }
         }
         GradientButton("Delete local data", Modifier.padding(12.dp).fillMaxWidth(), Brush.linearGradient(listOf(Color(0xFFB42318), Color(0xFFB42318)))) {
-            Nav.info("Delete local data", "Demo build: data is only in memory and clears when the app process ends.")
+            Nav.info("Delete local data", "Local data is stored on this device. Delete is not available yet.")
         }
     }
 }
@@ -161,7 +161,7 @@ fun AppearanceScreen() = Page("Appearance") {
             val shape = RoundedCornerShape(16.dp)
             Column(
                 Modifier.weight(1f).clip(shape).background(Card1).border(1.dp, if (Prefs.theme == i) Purple else Line, shape)
-                    .clickable { Prefs.theme = i; if (i > 0) Nav.snack("This demo renders the dark theme only") }.padding(10.dp),
+                    .clickable { Prefs.theme = i; if (i > 0) Nav.snack("Dark theme only for now") }.padding(10.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box(Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)).background(if (i == 1) Color.White else if (i == 0) Bg else Muted), contentAlignment = Alignment.BottomEnd) {
@@ -236,7 +236,7 @@ fun StorageScreen() = Page("Storage", "On this device") {
     }
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         SoftButton("Clear cache", Modifier.weight(1f)) { Prefs.cache = 0; Nav.snack("Sample cache figure cleared") }
-        SoftButton("Export", Modifier.weight(1f)) { Nav.snack("Demo build: nothing was exported") }
+        SoftButton("Export", Modifier.weight(1f)) { Nav.snack("Export is not available yet") }
     }
-    GradientButton("Backup and restore") { Nav.info("Backup and Restore", "Demo build: nothing is exported or imported.") }
+    GradientButton("Backup and restore") { Nav.info("Backup and Restore", "Export/import is not available yet. Local data is stored on this device.") }
 }

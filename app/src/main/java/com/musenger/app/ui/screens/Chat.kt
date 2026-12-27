@@ -107,7 +107,7 @@ fun Bubble(
 fun Composer(value: String, onValue: (String) -> Unit, placeholder: String, onSend: () -> Unit) {
     HorizontalDivider(color = Line)
     Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconAction(Icons.Outlined.AttachFile, "Attach", Muted) { Nav.snack("Attachments are not part of this demo") }
+        IconAction(Icons.Outlined.AttachFile, "Attach", Muted) { Nav.snack("Attachments are not available yet") }
         Field(value, onValue, placeholder, Modifier.weight(1f), round = 24.dp)
         Spacer(Modifier.width(8.dp))
         Box(Modifier.size(46.dp).clip(CircleShape).background(Accent).clickable(onClick = onSend), contentAlignment = Alignment.Center) {

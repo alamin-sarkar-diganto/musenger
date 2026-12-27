@@ -122,7 +122,7 @@ fun ConnectScreen() {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             GradientButton("Connect account") {
                 home()
-                Nav.snack("Demo build: no account was connected")
+                Nav.go(Screen.Sessions)
             }
             SoftButton("Continue") { home() }
         }
