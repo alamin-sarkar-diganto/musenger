@@ -3,6 +3,7 @@ name: Build Musenger Skeleton (Claude)
 on:
   push:
     branches: [skeleton-claude]
+    paths-ignore: ['docs/**', 'task_state.json', 'README.md']
   workflow_dispatch:
 
 permissions:
