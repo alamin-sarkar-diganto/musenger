@@ -1,0 +1,59 @@
+name: Build Musenger Skeleton
+
+on:
+  push:
+    branches: [skeleton-app]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Decode binary assets
+        run: |
+          python3 - <<'PY'
+          import base64, pathlib
+          for p in pathlib.Path('assets-b64').rglob('*.b64'):
+              rel = p.relative_to('assets-b64')
+              out = pathlib.Path(str(rel)[:-4])
+              out.parent.mkdir(parents=True, exist_ok=True)
+              out.write_bytes(base64.b64decode(p.read_text()))
+              print('decoded', out)
+          PY
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.13'
+
+      - name: Build debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Prepare APK
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk Musenger-skeleton.apk
+          ls -lh Musenger-skeleton.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Musenger-skeleton
+          path: Musenger-skeleton.apk
+
+      - name: Publish release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="skeleton-v0.1.0-${{ github.run_number }}"
+          gh release create "$TAG" Musenger-skeleton.apk \
+            --title "Musenger Skeleton $TAG" \
+            --notes "Skeleton UI/UX build (Compose, no login, dummy data). CI debug-signed; owner re-signs locally with the same signing key." \
+            --target "${{ github.sha }}"
