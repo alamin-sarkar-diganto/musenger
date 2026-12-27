@@ -18,6 +18,7 @@ sealed interface Screen {
     data class AvatarPicker(val id: String) : Screen
     data object UserProfile : Screen
     data object Sessions : Screen
+    data class SessionLogin(val id: String) : Screen
     data class Details(val messageId: Int) : Screen
     data class Thread(val rootId: Int) : Screen
     data object Search : Screen

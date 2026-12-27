@@ -9,7 +9,10 @@ const val EVERYONE = "everyone"
 const val TEAM = "team_core"
 const val DEMO_THREAD = "demo_thread"
 
-/** In-memory local identity registry and dummy data. Nothing is persisted or sent. */
+/** One routed task for one agent. State stays QUEUED until the user confirms send in the agent session. */
+data class Execution(val id: Int, val messageId: Int, val agentId: String, val state: String)
+
+/** Local identity registry + messaging store. Persisted locally; nothing is sent without user confirmation. */
 object Store {
     val identities = mutableStateListOf(
         Identity(ME, "Alamin", "alamin", "alamin", "Project owner", R.drawable.avatar_alamin, null),
@@ -18,7 +21,8 @@ object Store {
         Identity("agent_03", "Yor", "yor", "yor", "Design", R.drawable.avatar_yor, 3),
         Identity("agent_04", "Anya", "anya", "anya", "QA checklist", R.drawable.avatar_anya, 4),
     )
-    val sessions = mutableStateListOf(Session(1, true), Session(2, true), Session(3, true), Session(4, false))
+    val sessions = mutableStateListOf(Session(1, false), Session(2, false), Session(3, false), Session(4, false))
+    val executions = mutableStateListOf<Execution>()
     val agents: List<Identity> get() = identities.filter { it.id != ME }
     val defaultAvatars = mapOf(
         ME to R.drawable.avatar_alamin, "agent_01" to R.drawable.avatar_rem, "agent_02" to R.drawable.avatar_mikasa,
@@ -31,6 +35,7 @@ object Store {
     fun update(value: Identity) {
         val i = identities.indexOfFirst { it.id == value.id }
         if (i >= 0) identities[i] = value
+        Persistence.save()
     }
 
     fun handleTaken(handle: String, ownerId: String) =
@@ -41,6 +46,7 @@ object Store {
         while (handleTaken("agent$n", "") || identities.any { it.id == "agent_0$n" }) n++
         val id = "agent_0$n"
         identities.add(Identity(id, "New agent", "agent$n", "agent$n", "", null, null))
+        Persistence.save()
         return id
     }
 
@@ -54,15 +60,29 @@ object Store {
     fun setSession(number: Int, connected: Boolean) {
         val i = sessions.indexOfFirst { it.number == number }
         if (i >= 0) sessions[i] = Session(number, connected)
+        Persistence.save()
+    }
+
+    /** Manual login finished in the agent's isolated session container. */
+    fun markLoggedIn(agentId: String) {
+        val a = identity(agentId)
+        val n = a.sessionNo ?: run {
+            addSession()
+            sessions.last().number
+        }
+        if (a.sessionNo == null) update(a.copy(sessionNo = n))
+        setSession(n, true)
     }
 
     fun addSession() {
         sessions.add(Session((sessions.maxOfOrNull { it.number } ?: 0) + 1, false))
+        Persistence.save()
     }
 
     fun removeSession(number: Int) {
         sessions.removeAll { it.number == number }
         identities.filter { it.sessionNo == number }.forEach { update(it.copy(sessionNo = null)) }
+        Persistence.save()
     }
 
     private val everyoneIds = listOf(ME, "agent_01", "agent_02", "agent_03", "agent_04")
@@ -82,6 +102,7 @@ object Store {
         val id = "dm_$agentId"
         if (conversation(id) == null) {
             conversations.add(Conversation(id, "", false, listOf(ME, agentId), "No messages yet", null, ""))
+            Persistence.save()
         }
         return id
     }
@@ -89,6 +110,7 @@ object Store {
     fun createGroup(name: String, memberIds: List<String>): String {
         val id = "group_${conversations.size}"
         conversations.add(0, Conversation(id, name, true, listOf(ME) + memberIds, "Group created locally", null, "Now"))
+        Persistence.save()
         return id
     }
 
@@ -123,6 +145,8 @@ object Store {
     )
 
     private var nextId = 200
+    fun peekNextId() = nextId
+    fun restoreNextId(value: Int) { if (value > nextId) nextId = value }
     private val sentIds = mutableStateListOf<Int>()
 
     fun searchable(): List<Message> = archive + messages.filter { it.id in sentIds }
@@ -147,14 +171,33 @@ object Store {
         sentIds.add(m.id)
         val i = conversations.indexOfFirst { it.id == conversationId }
         if (i >= 0) conversations[i] = conversations[i].copy(preview = body, previewSenderId = ME, time = "Now")
+        route(m)
+        Persistence.save()
+    }
+
+    /** Mention router: one queued execution per mentioned agent. No auto-send. */
+    fun route(message: Message) {
+        val ids = Regex("<@([a-z0-9_]+)>").findAll(message.text).map { it.groupValues[1] }.toSet()
+        val targets = when {
+            EVERYONE in ids -> agents.map { it.id }
+            ids.isNotEmpty() -> ids.filter { id -> agents.any { it.id == id } }
+            else -> conversation(message.conversationId)?.memberIds?.filter { id -> agents.any { it.id == id } } ?: emptyList()
+        }
+        targets.distinct().forEach { agentId ->
+            executions.add(Execution(nextId++, message.id, agentId, "QUEUED"))
+        }
     }
 
     fun markRead(conversationId: String) {
         val i = conversations.indexOfFirst { it.id == conversationId }
-        if (i >= 0 && conversations[i].unread != 0) conversations[i] = conversations[i].copy(unread = 0)
+        if (i >= 0 && conversations[i].unread != 0) {
+            conversations[i] = conversations[i].copy(unread = 0)
+            Persistence.save()
+        }
     }
 
     fun leave(conversationId: String) {
         conversations.removeAll { it.id == conversationId }
+        Persistence.save()
     }
 }

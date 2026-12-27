@@ -21,6 +21,7 @@ import com.musenger.app.ui.theme.*
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.musenger.app.data.Persistence.init(this)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -73,6 +74,7 @@ private fun Route(s: Screen) {
         is Screen.AvatarPicker -> AvatarPickerScreen(s.id)
         Screen.UserProfile -> UserProfileScreen()
         Screen.Sessions -> SessionsScreen()
+        is Screen.SessionLogin -> SessionLoginScreen(s.id)
         is Screen.Details -> DetailsScreen(s.messageId)
         is Screen.Thread -> ThreadScreen(s.rootId)
         Screen.Search -> GlobalSearchScreen()

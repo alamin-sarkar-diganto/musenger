@@ -264,7 +264,7 @@ fun SessionsScreen() {
                 PersonRow(
                     a.name, "@${a.handle} · " + (a.sessionNo?.let { "Session $it expired" } ?: "No session"),
                     { Avatar(a.id, 44.dp) }, { Nav.go(Screen.AgentProfile(a.id)) },
-                ) { a.sessionNo?.let { n -> ReconnectChip(n) } }
+                ) { ReconnectChip(a.id) }
             }
             Note("This is local session state only. Musenger does not claim native Muse presence or online status.", Icons.Outlined.VerifiedUser)
         }
@@ -273,11 +273,10 @@ fun SessionsScreen() {
 }
 
 @Composable
-fun ReconnectChip(session: Int) {
+fun ReconnectChip(agentId: String) {
     Box(
         Modifier.clip(CircleShape).background(Accent).clickable {
-            Store.setSession(session, true)
-            Nav.snack("Demo only: session marked connected locally")
+            Nav.go(Screen.SessionLogin(agentId))
         }.padding(horizontal = 12.dp, vertical = 6.dp),
-    ) { Text("Reconnect", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+    ) { Text("Login", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
 }
