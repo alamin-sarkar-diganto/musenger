@@ -83,7 +83,7 @@ fun AccountsScreen() {
                     "Session ${s.number}", "${agent?.name ?: "Unassigned"} · Isolated container",
                     { if (agent != null) Avatar(agent.id, 44.dp) else Letter("?", 44.dp) },
                 ) {
-                    if (s.connected) Pill("Connected", Good) else ReconnectChip(s.number)
+                    if (s.connected) Pill("Connected", Good) else if (agent != null) ReconnectChip(agent.id)
                     IconAction(Icons.Outlined.DeleteOutline, "Remove", Muted) {
                         Store.removeSession(s.number)
                         Nav.snack("Session ${s.number} removed locally")
