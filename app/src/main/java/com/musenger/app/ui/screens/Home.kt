@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.musenger.app.*
+import com.musenger.app.R
 import com.musenger.app.data.*
 import com.musenger.app.model.Conversation
 import com.musenger.app.ui.components.*

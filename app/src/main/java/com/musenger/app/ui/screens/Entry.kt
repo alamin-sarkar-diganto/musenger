@@ -22,6 +22,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.musenger.app.*
+import com.musenger.app.R
 import com.musenger.app.data.ME
 import com.musenger.app.ui.components.*
 import com.musenger.app.ui.theme.*
