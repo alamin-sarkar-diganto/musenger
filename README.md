@@ -1,47 +1,23 @@
-# Musenger
+# Musenger skeleton (UI demo)
 
-**One pipeline. Every Muse. Realtime communication only.**
+No login, no network, dummy data in memory.
 
-## Purpose
+## Build
+JDK 17 and Android SDK 36:
 
-Musenger is a realtime communication system designed to centralize
-communication across multiple Muse accounts into a single pipeline.
+    ./gradlew assembleDebug
 
-## Core Function
+APK: app/build/outputs/apk/debug/app-debug.apk
 
-It routes the user's message to each connected account, tracks delivery
-and reply status in real time, and presents all responses within one
-unified thread.
-
-## Scope
-
-Communication only. The application does not perform coding, content
-generation, or account automation beyond message routing and status
-tracking.
-
-## Key Features
-
-- Live team thread with member status monitoring
-- Message delivery pipeline: Sent → Delivered → Seen → Replying → Complete
-- Reply tracking with missed-reply detection and automatic retry
-- Isolated account containers per member
-
-## Privacy
-
-Zero telemetry. Locally encrypted session storage. No cloud relay, no
-third-party sync, no cookie import.
-
-## Design
-
-![Option A — Live Feed Dark](design/design-a-live-feed-dark.png)
-![Option B — Chat Cards Light](design/design-b-chat-cards-light.png)
-![Option C — Pipeline Board Warm](design/design-c-pipeline-board-warm.png)
+Or push the contents of this folder to a GitHub repo root; `.github/workflows/build.yml`
+builds the APK and attaches it to the run.
 
 ## Status
+Not compiled by the author: the Android SDK and Maven downloads were unreachable.
+Only a Kotlin syntax parse and a manual review were done.
 
-Blueprint stage. See [BLUEPRINT.md](BLUEPRINT.md). No build started yet;
-Phase 0 login/session proof comes first.
-
----
-
-By Alamin Sarkar Diganto. Independent project, not affiliated with Meta.
+## Differences from the reference
+- Light/System theme and accent swatches only show selection; the app stays dark.
+- Device photos, export, backup, biometric lock and attachments only show a message.
+- The splash design annotation is not shown. A real system status bar replaces the mock 9:41.
+- Changed from VERSIONS.md snippet: `kotlinOptions` -> `compilerOptions` (Kotlin 2.2).
