@@ -4,6 +4,7 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -43,11 +44,11 @@ fun SplashScreen() {
         Spacer(Modifier.weight(1f))
         Image(
             painterResource(R.drawable.logo), "Musenger logo",
-            Modifier.size(150.dp).alpha(progress.value).scale(0.8f + 0.2f * progress.value),
+            Modifier.size(150.dp).clip(RoundedCornerShape(34.dp)).alpha(progress.value).scale(0.8f + 0.2f * progress.value),
         )
         Spacer(Modifier.height(28.dp))
         Column(Modifier.offset(y = ((1f - progress.value) * 24).dp).alpha(progress.value), horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("Musenger", fontSize = 32.sp, fontWeight = FontWeight.Bold)
+            Text("Musenger", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
             Text("Your AI Team. One Conversation.", color = Color(0xFFC9C3FF), fontSize = 14.sp)
         }
