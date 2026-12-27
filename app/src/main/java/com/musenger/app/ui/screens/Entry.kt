@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.sp
 import com.musenger.app.*
 import com.musenger.app.R
 import com.musenger.app.data.ME
+import com.musenger.app.data.Persistence
 import com.musenger.app.ui.components.*
 import com.musenger.app.ui.theme.*
 import kotlinx.coroutines.delay
@@ -35,7 +36,8 @@ fun SplashScreen() {
     LaunchedEffect(Unit) {
         progress.animateTo(1f, tween(900, easing = FastOutSlowInEasing))
         delay(700)
-        Nav.replace(Screen.Onboarding)
+        if (Persistence.onboardingSeen) Nav.reset(Screen.Home)
+        else Nav.replace(Screen.Onboarding)
     }
     Column(
         Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Bg, Bg, Color(0xFF2A2470), Bg))),
@@ -100,7 +102,7 @@ fun OnboardingScreen() {
 
 @Composable
 fun ConnectScreen() {
-    fun home() = Nav.reset(Screen.Home)
+    fun home() { Persistence.onboardingSeen = true; Nav.reset(Screen.Home) }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().height(68.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconAction(Icons.Outlined.ArrowBack, "Back") { Nav.replace(Screen.Onboarding) }

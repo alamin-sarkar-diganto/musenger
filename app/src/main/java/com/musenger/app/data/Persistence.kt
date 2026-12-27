@@ -13,7 +13,13 @@ import java.io.File
 object Persistence {
     private var file: File? = null
 
+    private var prefs: android.content.SharedPreferences? = null
+    var onboardingSeen: Boolean
+        get() = prefs?.getBoolean("onboarding_seen", false) ?: false
+        set(v) { prefs?.edit()?.putBoolean("onboarding_seen", v)?.apply() }
+
     fun init(context: Context) {
+        prefs = context.getSharedPreferences("musenger_prefs", Context.MODE_PRIVATE)
         file = File(context.filesDir, "musenger_store.json")
         load()
     }
