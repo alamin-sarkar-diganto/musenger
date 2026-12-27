@@ -135,7 +135,7 @@ fun Bubble(
                 }
                 Text(rich(m.text, own, theme.accent), fontSize = 15.sp, lineHeight = 21.sp)
                 Text(
-                    if (Store.sentThisSession(m.id)) "Queued locally" else m.time,
+                    if (own) Store.deliveryLabel(m.id) ?: m.time else m.time,
                     fontSize = 11.sp, color = Color.White.copy(alpha = 0.6f), modifier = Modifier.align(Alignment.End),
                 )
             }

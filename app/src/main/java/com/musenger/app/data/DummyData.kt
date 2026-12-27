@@ -72,6 +72,7 @@ object Store {
         }
         if (a.sessionNo == null) update(a.copy(sessionNo = n))
         setSession(n, true)
+        ReplyEngine.process(agentId)
     }
 
     fun addSession() {
@@ -160,6 +161,42 @@ object Store {
         }
         targets.distinct().forEach { agentId ->
             executions.add(Execution(nextId++, message.id, agentId, "QUEUED"))
+        }
+        // User tapping Send in Musenger is the confirmation; route into
+        // each connected agent session and bring replies back here.
+        ReplyEngine.processAll()
+    }
+
+    /** Incoming reply detected in the agent session, posted to unified thread. */
+    fun addAgentReply(agentId: String, conversationId: String, replyToMsgId: Int, text: String) {
+        val body = text.trim()
+        if (body.isEmpty()) return
+        if (messages.any { it.senderId == agentId && it.replyTo == replyToMsgId && it.text == body }) return
+        val m = Message(nextId++, conversationId, agentId, body, "Now", replyToMsgId)
+        messages.add(m)
+        val i = conversations.indexOfFirst { it.id == conversationId }
+        if (i >= 0) conversations[i] = conversations[i].copy(
+            preview = body, previewSenderId = agentId, time = "Now",
+            unread = conversations[i].unread + 1,
+        )
+        Persistence.save()
+    }
+
+    fun deliveryLabel(messageId: Int): String? {
+        val execs = executions.filter { it.messageId == messageId }
+        if (execs.isEmpty()) return null
+        return execs.joinToString(" · ") { e ->
+            val name = identity(e.agentId).name
+            val state = when {
+                e.state == "QUEUED" -> if (connected(e.agentId)) "queued" else "queued (login lagbe)"
+                e.state == "SENDING" -> "sending…"
+                e.state == "SENT_WAITING_REPLY" -> "sent, reply ashtese…"
+                e.state == "REPLIED" -> "replied ✓"
+                e.state.startsWith("FAILED") -> "failed"
+                e.state.startsWith("UNKNOWN") -> "unknown"
+                else -> e.state.lowercase()
+            }
+            "$name: $state"
         }
     }
 
