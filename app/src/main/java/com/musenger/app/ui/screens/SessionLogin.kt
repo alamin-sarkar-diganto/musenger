@@ -4,6 +4,11 @@ import android.annotation.SuppressLint
 import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebChromeClient
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,6 +38,7 @@ fun SessionLoginScreen(agentId: String) {
     val agent = Store.identity(agentId)
     val context = LocalContext.current
     var webView by remember { mutableStateOf<WebView?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
     Column(Modifier.fillMaxSize()) {
         TopBar("${agent.name} session", "Manual login · @${agent.handle}") {}
         Note(
@@ -40,18 +46,37 @@ fun SessionLoginScreen(agentId: String) {
                 "Login sesh hole niche Connected mark koro.",
             Icons.Outlined.VerifiedUser,
         )
+        loadError?.let { err ->
+            Note("Login page load hoy nai: $err. Retry koro, na hole browser e muse.ai khule login kore Connected mark koro.", Icons.Outlined.VerifiedUser)
+            Row(Modifier.padding(horizontal = 12.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SoftButton("Retry", Modifier.weight(1f)) { loadError = null; webView?.loadUrl("https://muse.ai/") }
+                SoftButton("Browser e kholo", Modifier.weight(1f)) {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://muse.ai/")))
+                }
+            }
+        }
         AndroidView(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             factory = { ctx ->
                 WebView(ctx).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    settings.databaseEnabled = true
+                    settings.javaScriptCanOpenWindowsAutomatically = true
+                    settings.setSupportMultipleWindows(false)
+                    settings.mediaPlaybackRequiresUserGesture = false
                     settings.useWideViewPort = true
                     settings.loadWithOverviewMode = true
                     settings.userAgentString =
                         "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 " +
-                        "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
-                    webViewClient = WebViewClient()
+                        "(KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+                    webChromeClient = WebChromeClient()
+                    webViewClient = object : WebViewClient() {
+                        override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                            if (request?.isForMainFrame == true) loadError = error?.description?.toString() ?: "Page load failed"
+                        }
+                        override fun onPageFinished(view: WebView?, url: String?) { loadError = null; CookieManager.getInstance().flush() }
+                    }
                     if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                         val profile = ProfileStore.getInstance()
                             .getOrCreateProfile("musenger_$agentId")
@@ -59,7 +84,7 @@ fun SessionLoginScreen(agentId: String) {
                     }
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                    loadUrl("https://auth.muse.ai/")
+                    loadUrl("https://muse.ai/")
                     webView = this
                 }
             },
@@ -80,7 +105,7 @@ fun SessionLoginScreen(agentId: String) {
                         ProfileStore.getInstance().deleteProfile("musenger_$agentId")
                     }
                     wv.clearCache(true)
-                    wv.loadUrl("https://auth.muse.ai/")
+                    wv.loadUrl("https://muse.ai/")
                 }
                 Nav.snack("${agent.name} disconnected")
             }
