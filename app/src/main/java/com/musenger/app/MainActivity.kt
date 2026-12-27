@@ -26,7 +26,7 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
-        setContent { MusengerTheme { App() } }
+        setContent { MusengerTheme { Surface(color = Bg, contentColor = androidx.compose.ui.graphics.Color.White) { App() } } }
     }
 }
 

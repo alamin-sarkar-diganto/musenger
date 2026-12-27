@@ -46,6 +46,11 @@ fun SessionLoginScreen(agentId: String) {
                 WebView(ctx).apply {
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
+                    settings.useWideViewPort = true
+                    settings.loadWithOverviewMode = true
+                    settings.userAgentString =
+                        "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 " +
+                        "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
                     webViewClient = WebViewClient()
                     if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                         val profile = ProfileStore.getInstance()
@@ -53,7 +58,8 @@ fun SessionLoginScreen(agentId: String) {
                         WebViewCompat.setProfile(this, profile.name)
                     }
                     CookieManager.getInstance().setAcceptCookie(true)
-                    loadUrl("https://muse.ai/")
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                    loadUrl("https://auth.muse.ai/")
                     webView = this
                 }
             },
@@ -62,7 +68,7 @@ fun SessionLoginScreen(agentId: String) {
             Modifier.padding(12.dp).fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SoftButton("Login hoyeche — Connected", Modifier.weight(1f)) {
+            SoftButton("Connected mark koro", Modifier.weight(1f)) {
                 Store.markLoggedIn(agentId)
                 Nav.snack("${agent.name} session connected")
                 Nav.back()
@@ -74,7 +80,7 @@ fun SessionLoginScreen(agentId: String) {
                         ProfileStore.getInstance().deleteProfile("musenger_$agentId")
                     }
                     wv.clearCache(true)
-                    wv.loadUrl("https://muse.ai/")
+                    wv.loadUrl("https://auth.muse.ai/")
                 }
                 Nav.snack("${agent.name} disconnected")
             }

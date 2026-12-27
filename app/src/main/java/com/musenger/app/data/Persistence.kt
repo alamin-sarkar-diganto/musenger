@@ -23,6 +23,7 @@ object Persistence {
         if (!f.exists()) return
         runCatching {
             val root = JSONObject(f.readText())
+            if (root.optInt("version", 1) < 2) return // drop demo seed from skeleton builds
             root.optJSONArray("identities")?.let { arr ->
                 if (arr.length() > 0) {
                     Store.identities.clear()
@@ -100,6 +101,7 @@ object Persistence {
         val f = file ?: return
         runCatching {
             val root = JSONObject()
+            root.put("version", 2)
             root.put("identities", JSONArray().apply {
                 Store.identities.forEach { a ->
                     put(JSONObject().apply {

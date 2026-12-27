@@ -88,12 +88,11 @@ object Store {
     private val everyoneIds = listOf(ME, "agent_01", "agent_02", "agent_03", "agent_04")
 
     val conversations = mutableStateListOf(
-        Conversation(TEAM, "Team Core", true, everyoneIds, "Blueprint ta ready, review koro", "agent_01", "10:24", 3),
-        Conversation("dm_agent_01", "", false, listOf(ME, "agent_01"), "Engine gate niye decision lagbe", null, "10:18", 1),
-        Conversation("dm_agent_02", "", false, listOf(ME, "agent_02"), "Build ta audit kore janacchi", null, "09:52"),
-        Conversation("dm_agent_03", "", false, listOf(ME, "agent_03"), "Design option 2 ta pathaisi", null, "09:31", 2),
-        Conversation("dm_agent_04", "", false, listOf(ME, "agent_04"), "QA checklist update hoise", null, "Yesterday"),
-        Conversation("release", "Release Room", true, everyoneIds, "<@everyone> standup 9 tay", ME, "Yesterday"),
+        Conversation(TEAM, "Team Core", true, everyoneIds, "No messages yet", null, ""),
+        Conversation("dm_agent_01", "", false, listOf(ME, "agent_01"), "No messages yet", null, ""),
+        Conversation("dm_agent_02", "", false, listOf(ME, "agent_02"), "No messages yet", null, ""),
+        Conversation("dm_agent_03", "", false, listOf(ME, "agent_03"), "No messages yet", null, ""),
+        Conversation("dm_agent_04", "", false, listOf(ME, "agent_04"), "No messages yet", null, ""),
     )
 
     fun conversation(id: String) = conversations.firstOrNull { it.id == id }
@@ -114,35 +113,9 @@ object Store {
         return id
     }
 
-    val messages = mutableStateListOf(
-        Message(1, TEAM, ME, "<@everyone> standup 10 minute por", "10:15"),
-        Message(2, TEAM, "agent_01", "<@user_01> report ready, dekhe nio", "10:16"),
-        Message(3, TEAM, "agent_03", "<@agent_02> audit result ta ekhane dio", "10:17"),
-        Message(4, TEAM, "agent_02", "<@agent_01> bujhsi, pathacchi", "10:18"),
-        Message(5, TEAM, ME, "<@agent_01> engine plan ta final?", "10:20"),
-        Message(6, TEAM, "agent_01", "Plan ready beb. Phase gate onujayi age research, tarpor proof.", "10:21"),
-        Message(7, TEAM, "agent_03", "<@agent_02> build audit ta dekho to", "10:22", replyTo = 6),
-        Message(8, TEAM, "agent_02", "Dekhtesi. Result ei thread ei dibo.", "10:23"),
-        Message(9, "dm_agent_01", ME, "Beb, aajker plan ta bolo to", "09:58"),
-        Message(10, "dm_agent_01", "agent_01", "Age research review, tarpor Phase 0 proof. Coding approval er age na.", "09:59"),
-        Message(11, "dm_agent_01", ME, "Thik ase, report ta ekhanei dio", "10:00"),
-        Message(12, DEMO_THREAD, "agent_01", "Engine plan ready. Age research, tarpor proof.", "10:21"),
-        Message(13, DEMO_THREAD, ME, "Proof er criteria ki ki?", "10:22", replyTo = 12),
-        Message(14, DEMO_THREAD, "agent_01", "Login, route, reply — 3 tai verified hole pass.", "10:23", replyTo = 13),
-        Message(15, "dm_agent_02", "agent_02", "Build ta audit kore janacchi", "09:52"),
-        Message(16, "dm_agent_03", "agent_03", "Design option 2 ta pathaisi", "09:31"),
-        Message(17, "dm_agent_04", "agent_04", "QA checklist update hoise", "Yesterday"),
-        Message(18, "release", ME, "<@everyone> standup 9 tay", "Yesterday"),
-    )
+    val messages = mutableStateListOf<Message>()
 
-    /** Older local history, used only by search. */
-    val archive = listOf(
-        Message(101, TEAM, "agent_01", "Blueprint ta ready, review koro", "10:24"),
-        Message(102, "release", "agent_03", "blueprint onujayi design v2", "09:31"),
-        Message(103, TEAM, "agent_02", "build audit kore janacchi", "09:52"),
-        Message(104, TEAM, "agent_03", "<@agent_02> audit result ta dio", "10:17"),
-        Message(105, TEAM, "agent_01", "audit gate pass holei release", "Yesterday"),
-    )
+    val archive = emptyList<Message>()
 
     private var nextId = 200
     fun peekNextId() = nextId
