@@ -30,7 +30,7 @@ import org.json.JSONObject
 object ReplyEngine {
     private const val TAG = "MusengerPipe"
     private const val REPLY_TIMEOUT_MS = 180_000L
-    private const val POLL_MS = 650L
+    private const val POLL_MS = 900L
 
     private class Job(
         val execId: Int, val agentId: String, val conversationId: String,
@@ -167,7 +167,7 @@ object ReplyEngine {
         // Small render surface: full-screen hidden pages were the biggest GPU/CPU cost.
         // 1080px wide = a normal phone CSS width; 540px collapsed the page so
         // the sidebar / new-chat controls never rendered for group formation.
-        h.addView(wv, 0, ViewGroup.LayoutParams(1080, 1440))
+        h.addView(wv, 0, ViewGroup.LayoutParams(900, 1200))
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -695,11 +695,20 @@ object ReplyEngine {
                 finish(job, "UNKNOWN:page reload holo, muse.ai te check koro")
                 return@eval
             }
-            val text = obj?.optString("text")?.trim().orEmpty()
+            val rawUrl = obj?.optString("url").orEmpty()
+            val savedUrl = savedGroupUrl(job.agentId)
+            if (savedUrl != null && rawUrl.isNotEmpty() && !sameUrl(rawUrl, savedUrl) &&
+                !obj?.optString("title").equals("group", true)
+            ) {
+                setGroupStatus(job.agentId, "group fail: reply poll e group chat theke sore gese")
+                finish(job, "UNKNOWN:group chat theke sore gese, muse.ai te check koro")
+                return@eval
+            }
+            val text = cleanReply(obj?.optString("text").orEmpty())
             val streaming = obj?.optBoolean("stop") ?: false
             val same = if (text.isNotEmpty() && text == last) stable + 1 else 0
-            // ~3s unchanged; ~21s if a "stop" button never goes away.
-            val done = (same >= 5 && !streaming) || same >= 32
+            // ~2.7s unchanged; ~18s if a "stop" button never goes away.
+            val done = (same >= 3 && !streaming) || same >= 20
             when {
                 done -> {
                     if (job.verifiedGroup) saveGroupUrl(job.agentId, job.web.url)
@@ -723,6 +732,14 @@ object ReplyEngine {
                 else -> later(job, POLL_MS) { pollReply(job, since, text, same) }
             }
         }
+    }
+
+    /** Strip role labels and cap: a reply bubble must never carry history. */
+    private fun cleanReply(raw: String): String {
+        val lines = raw.lines().map { it.trim() }.toMutableList()
+        val labels = setOf("assistant message", "user message", "assistant", "user", "you")
+        while (lines.isNotEmpty() && lines.first().lowercase() in labels) lines.removeAt(0)
+        return lines.joinToString("\n").trim().take(2000)
     }
 
     // ---- page scripts ----
@@ -759,13 +776,40 @@ object ReplyEngine {
           }).sort(function(a,b){return a.getBoundingClientRect().top-b.getBoundingClientRect().top;})[0]||null;
         }
         function typed(c){return norm(c.tagName==='TEXTAREA'||c.tagName==='INPUT'?c.value:c.innerText);}
+        function stripLabels(t){
+          var lines=(t||'').split('\n').map(function(l){return l.trim();});
+          while(lines.length&&/^(assistant message|user message|assistant|user|you|rem|mikasa|yor|anya)$/i.test(lines[0])) lines.shift();
+          return lines.join('\n').trim();
+        }
+        function msgNodes(){
+          var els=[].slice.call(document.querySelectorAll(
+            '[data-testid*="message"],[data-role],[class*="message"],[role="article"],article'));
+          els=els.filter(function(e){
+            var t=norm(e.innerText||e.textContent||'');
+            return shown(e)&&t.length>0&&t.length<6000;
+          });
+          // Keep outermost node per message: drop nodes contained in another kept node.
+          return els.filter(function(e){
+            return !els.some(function(o){return o!==e&&o.contains(e);});
+          });
+        }
+        function nodeRole(e){
+          var s=((e.getAttribute('aria-label')||'')+' '+(e.getAttribute('data-testid')||'')+' '+
+                 (e.getAttribute('data-role')||'')+' '+(e.className||'')).toLowerCase();
+          var first=norm((e.innerText||e.textContent||'').split('\n')[0]||'').toLowerCase();
+          if(/assistant/.test(s)||first==='assistant message'||first==='assistant') return 'assistant';
+          if(/\buser\b|human/.test(s)||first==='user message'||first==='user'||first==='you') return 'user';
+          return '';
+        }
+        function nodeText(e){return stripLabels((e.innerText||e.textContent||'').slice(0,3000));}
+        function hash(t){var h=0;for(var i=0;i<t.length;i++){h=((h<<5)-h+t.charCodeAt(i))|0;}return ''+h;}
     """.trimIndent()
 
 
     private val probeJs = """
         (function(){
           $findJs
-          var body=(document.body?document.body.innerText:'');
+          var body=(document.body?document.body.textContent||'':'');
           var title='';
           var h=document.querySelector('h1,[data-testid*="title"],[class*="chat-title"],[class*="conversation-title"]');
           if(h) title=norm(h.innerText||h.textContent||'');
@@ -832,7 +876,7 @@ object ReplyEngine {
         (function(){
           $findJs
           var name='group';
-          if(!composer()&&/log ?in|sign ?in|continue with/i.test(document.body?document.body.innerText:'')) return 'none';
+          if(!composer()&&/log ?in|sign ?in|continue with/i.test(document.body?document.body.textContent||'':'')) return 'none';
           // 1) rename input already open
           var inputs=[].slice.call(document.querySelectorAll('input[type="text"],input:not([type])')).filter(function(e){
             var hint=((e.getAttribute('placeholder')||'')+' '+(e.getAttribute('aria-label')||'')).toLowerCase();
@@ -880,7 +924,7 @@ object ReplyEngine {
         (function(){
           $findJs
           if(composer()) return 'found';
-          var body=(document.body?document.body.innerText:'').toLowerCase();
+          var body=(document.body?document.body.textContent||'':'').toLowerCase();
           if(/log ?in|sign ?in|continue with/.test(body)) return 'login';
           return 'none';
         })()
@@ -921,9 +965,10 @@ object ReplyEngine {
             return /(^|[^a-z])(send|submit)([^a-z]|$)/.test(s)&&!/feedback|invite|report|email|code/.test(s);
           }).sort(function(a,b){return b.getBoundingClientRect().bottom-a.getBoundingClientRect().bottom;})[0];
           if(!send&&!$allowEnter) return 'wait';
-          var counts=Object.create(null);
-          (document.body.innerText||'').split('\n').forEach(function(l){l=norm(l); if(l) counts[l]=(counts[l]||0)+1;});
-          window.__musengerBase=counts;
+          var nodes=msgNodes();
+          var seen=Object.create(null);
+          nodes.forEach(function(n){seen[hash(nodeRole(n)+'|'+nodeText(n))]=1;});
+          window.__musengerSnap={count:nodes.length,seen:seen};
           if(send){ send.click(); return 'clicked'; }
           ['keydown','keyup'].forEach(function(t){
             c.dispatchEvent(new KeyboardEvent(t,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));
@@ -940,27 +985,56 @@ object ReplyEngine {
         })()
     """.trimIndent()
 
-    /** New lines = lines that occur more often now than before sending. */
+    /**
+     * Only the NEW assistant reply after our sent message. Never history:
+     * message nodes present in the pre-send snapshot are ignored, nodes before
+     * our sent message are ignored, "Assistant message"/"User message" labels
+     * are stripped, and the result is capped. Fallback (no message nodes in
+     * DOM): only lines after the last occurrence of the sent text.
+     */
     private fun replyJs(sent: String) = """
         (function(){
           $findJs
-          var base=window.__musengerBase;
-          if(!base) return JSON.stringify({lost:true});
-          var left=Object.assign(Object.create(null),base);
-          var echo=norm(${JSONObject.quote(sent)});
-          var ui=/^(send|attach|new chat|search|settings|home|menu|thinking|working|loading|stop|cancel|retry|copy|share|like|dislike|you|just now|now)[.…]*$/i;
-          var time=/^\d{1,2}:\d{2}( ?[ap]m)?$/i;
-          var out=[];
-          (document.body.innerText||'').split('\n').forEach(function(l){
-            l=norm(l); if(!l) return;
-            if(left[l]>0){left[l]--; return;}
-            if(echo!==null&&l===echo){echo=null; return;}
-            if(!ui.test(l)&&!time.test(l)) out.push(l);
-          });
+          var snap=window.__musengerSnap;
+          if(!snap) return JSON.stringify({lost:true});
+          var sentNorm=norm(${JSONObject.quote(sent)});
+          var title='';
+          var h=document.querySelector('h1,[data-testid*="title"],[class*="chat-title"],[class*="conversation-title"]');
+          if(h) title=norm(h.innerText||h.textContent||'');
           var stop=[].slice.call(document.querySelectorAll('button,[role="button"]')).some(function(b){
             return shown(b)&&/(^|[^a-z])stop([^a-z]|$)/i.test((b.getAttribute('aria-label')||'')+' '+(b.innerText||''));
           });
-          return JSON.stringify({stop:stop,text:out.join('\n').slice(0,8000)});
+          var nodes=msgNodes();
+          var text='';
+          if(nodes.length){
+            var sentIdx=-1;
+            nodes.forEach(function(n,i){
+              if(norm(nodeText(n)).indexOf(sentNorm.slice(0,40))>=0) sentIdx=i;
+            });
+            var fresh=nodes.filter(function(n,i){
+              if(sentIdx>=0&&i<=sentIdx) return false;
+              if(sentIdx<0&&snap.seen[hash(nodeRole(n)+'|'+nodeText(n))]) return false;
+              return nodeRole(n)!=='user';
+            });
+            var assistants=fresh.filter(function(n){return nodeRole(n)==='assistant';});
+            var pick=(assistants.length?assistants:fresh).slice(-1)[0];
+            if(pick) text=nodeText(pick);
+          }
+          if(!text){
+            var lines=(document.body?document.body.textContent||'':'').split('\n')
+              .map(function(l){return norm(l);});
+            var at=-1;
+            lines.forEach(function(l,i){if(l&&sentNorm&&l.indexOf(sentNorm.slice(0,40))>=0) at=i;});
+            if(at>=0){
+              var ui=/^(send|attach|new chat|search|settings|home|menu|thinking|working|loading|stop|cancel|retry|copy|share|like|dislike|assistant message|user message|assistant|user|you|just now|now)[.…]*$/i;
+              var time=/^\d{1,2}:\d{2}( ?[ap]m)?$/i;
+              text=lines.slice(at+1).filter(function(l){
+                return l&&!ui.test(l)&&!time.test(l)&&l!==sentNorm;
+              }).join('\n');
+            }
+          }
+          text=stripLabels(text).slice(0,2000);
+          return JSON.stringify({stop:stop,text:text,url:location.href,title:title});
         })()
     """.trimIndent()
 }

@@ -35,3 +35,16 @@ formation fails honestly with the reason shown and nothing is sent to main
 chat. Phone test pending: login each account, check Agents > Group chat
 status, send @mention, confirm "group" side chat receives it and main chat
 is untouched.
+
+## v0.2.10 — reply scrape + lag fix
+- Bug: reply detection diffed whole-page lines against a submit-time snapshot;
+  history rendered later leaked in as one huge bubble with
+  "Assistant message"/"User message" labels.
+- Fix: pre-send message-node snapshot (hash set); reply = only the new
+  assistant node after our sent message; labels stripped in JS and Kotlin;
+  cap 2000 chars; fallback only lines after the sent text, never history.
+- Group-only: reply poll aborts UNKNOWN if the page leaves the saved group
+  chat instead of scraping wherever it landed.
+- Lag: no whole-body innerText line counting; textContent probes (no forced
+  layout); poll 650ms -> 900ms with 3-poll stability; hidden WebView
+  1080x1440 -> 900x1200.
