@@ -92,6 +92,34 @@ fun AgentProfileScreen(id: String) {
                     com.musenger.app.data.ReplyEngine.groupStatus(id),
                 )
             }
+            var groupUrl by rememberSaveable(id) {
+                mutableStateOf(com.musenger.app.data.ReplyEngine.manualGroupUrl(id) ?: "")
+            }
+            var groupTick by rememberSaveable(id) { mutableStateOf(0) }
+            Panel {
+                Text("Group chat URL", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text(
+                    "Auto group formation fail hole: muse.ai te ei account e \"group\" namer side chat khule tar URL copy kore ekhane paste koro. Musenger sudhu oi chat ei pathabe, main chat e na.",
+                    color = Muted, fontSize = 13.sp,
+                )
+                Field(groupUrl, { groupUrl = it }, "https://muse.ai/chat/...", icon = Icons.Outlined.Link)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GradientButton("Save group URL", Modifier.weight(1f)) {
+                        Nav.snack(com.musenger.app.data.ReplyEngine.setManualGroupUrl(id, groupUrl))
+                        groupUrl = com.musenger.app.data.ReplyEngine.manualGroupUrl(id) ?: groupUrl
+                        groupTick++
+                    }
+                    SoftButton("Clear", Modifier.weight(1f)) {
+                        com.musenger.app.data.ReplyEngine.clearManualGroupUrl(id)
+                        groupUrl = ""; groupTick++
+                        Nav.snack("Manual group URL clear hoise")
+                    }
+                }
+                if (groupTick >= 0) Text(
+                    com.musenger.app.data.ReplyEngine.groupStatus(id),
+                    color = Muted, fontSize = 13.sp,
+                )
+            }
             Note("Renaming or changing the avatar never breaks conversation history.")
         }
         Row(Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
