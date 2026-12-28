@@ -1,5 +1,12 @@
 package com.musenger.app.ui.screens
 
+import android.app.ActivityManager
+import android.app.KeyguardManager
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -14,6 +21,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -21,23 +29,6 @@ import com.musenger.app.*
 import com.musenger.app.data.*
 import com.musenger.app.ui.components.*
 import com.musenger.app.ui.theme.*
-
-/** Local preferences. Theme and accent currently show selection only. */
-private object Prefs {
-    var group by mutableStateOf(true)
-    var direct by mutableStateOf(true)
-    var mentions by mutableStateOf(true)
-    var sound by mutableStateOf(true)
-    var vibration by mutableStateOf(false)
-    var preview by mutableStateOf(0)
-    var biometric by mutableStateOf(true)
-    var protection by mutableStateOf(true)
-    var theme by mutableStateOf(0)
-    var accent by mutableStateOf(0)
-    var font by mutableStateOf(0.45f)
-    var density by mutableStateOf(0)
-    var cache by mutableStateOf(31)
-}
 
 @Composable
 private fun Chevron() = Icon(Icons.Outlined.ChevronRight, null, tint = Muted)
@@ -56,12 +47,12 @@ fun SettingsScreen() {
                 item(Icons.Outlined.PersonOutline, "Accounts", "${Store.sessions.size} Muse sessions") { Nav.go(Screen.Accounts) }
                 item(Icons.Outlined.VerifiedUser, "Sessions", "Isolated containers") { Nav.go(Screen.Sessions) }
                 item(Icons.Outlined.NotificationsNone, "Notifications", "Mentions & messages") { Nav.go(Screen.Notifications) }
-                item(Icons.Outlined.DarkMode, "Appearance", "Dark · Purple-blue accent") { Nav.go(Screen.Appearance) }
-                item(Icons.Outlined.Lock, "Privacy", "Local data & diagnostics") { Nav.go(Screen.Privacy) }
-                item(Icons.Outlined.Fingerprint, "App Lock", "Biometric") { Nav.info("App Lock", "No biometric lock is active yet.") }
+                item(Icons.Outlined.DarkMode, "Appearance", "Theme, accent, font size") { Nav.go(Screen.Appearance) }
+                item(Icons.Outlined.Lock, "Privacy", "Lock, encryption, delete data") { Nav.go(Screen.Privacy) }
+                item(Icons.Outlined.Fingerprint, "App Lock", if (AppPrefs.appLock) "On" else "Off") { Nav.go(Screen.Privacy) }
                 item(Icons.Outlined.Storage, "Storage", "History, avatars, cache") { Nav.go(Screen.Storage) }
-                item(Icons.Outlined.Archive, "Backup and Restore", "Export / import") { Nav.info("Backup and Restore", "Export/import is not available yet. Local data is stored on this device.") }
-                item(Icons.Outlined.Info, "About Musenger", "Version & licenses") { Nav.info("Musenger", "Version 0.1.0-engine. Manual email-code login per agent, local persistence, mention routing queue.") }
+                item(Icons.Outlined.Archive, "Backup and Restore", "Export / import") { Nav.go(Screen.Storage) }
+                item(Icons.Outlined.Info, "About Musenger", "Version & licenses") { Nav.info("Musenger", "Version 0.2.6. Manual email-code login per agent, local persistence, mention routing queue.") }
             }
         }
         BottomNav(Screen.Settings)
@@ -110,133 +101,144 @@ private fun Page(title: String, subtitle: String? = null, content: @Composable C
 
 @Composable
 fun NotificationsScreen() = Page("Notifications") {
+    val context = LocalContext.current
     val previews = listOf("Name + message", "Name only", "Hidden")
-    Panel {
-        SwitchRow(Icons.Outlined.Group, "Group messages", "All group activity", Prefs.group) { Prefs.group = it }
-        SwitchRow(Icons.Outlined.ChatBubbleOutline, "Direct messages", "One-to-one chats", Prefs.direct) { Prefs.direct = it }
-        SwitchRow(Icons.Outlined.AlternateEmail, "Mentions", "When @${Store.identity(ME).handle} or @everyone is used", Prefs.mentions) { Prefs.mentions = it }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        Nav.snack(if (ok) "Notifications allowed" else "Permission dewa hoy nai")
     }
     Panel {
-        SwitchRow(Icons.Outlined.VolumeUp, "Sound", "Default tone", Prefs.sound) { Prefs.sound = it }
-        SwitchRow(Icons.Outlined.NotificationsNone, "Vibration", "Short pulse", Prefs.vibration) { Prefs.vibration = it }
-        SettingRow(Icons.Outlined.Visibility, "Notification preview", previews[Prefs.preview] + " ⌄", { Prefs.preview = (Prefs.preview + 1) % previews.size })
+        SwitchRow(Icons.Outlined.Group, "Group messages", "Replies in groups", AppPrefs.notifyGroup) { AppPrefs.notifyGroup = it }
+        SwitchRow(Icons.Outlined.ChatBubbleOutline, "Direct messages", "One-to-one chats", AppPrefs.notifyDirect) { AppPrefs.notifyDirect = it }
+        SwitchRow(Icons.Outlined.AlternateEmail, "Mentions", "Even when group messages are off", AppPrefs.notifyMentions) { AppPrefs.notifyMentions = it }
+        SettingRow(Icons.Outlined.Visibility, "Notification preview", previews[AppPrefs.preview.coerceIn(0, 2)] + " ⌄", { AppPrefs.preview = (AppPrefs.preview + 1) % previews.size })
     }
-    Note("Preview can be hidden so message text never shows on the lock screen.", Icons.Outlined.Lock)
+    if (Build.VERSION.SDK_INT >= 33) SoftButton("Allow notifications") { ask.launch("android.permission.POST_NOTIFICATIONS") }
+    SoftButton("Sound and vibration (system settings)") {
+        val intent = if (Build.VERSION.SDK_INT >= 26) {
+            Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+        } else {
+            Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.packageName))
+        }
+        runCatching { context.startActivity(intent) }
+    }
+    Note("App background e thakle notification ashte pare; app bondho hole ashbe na.", Icons.Outlined.Info)
 }
 
 @Composable
 fun PrivacyScreen() {
+    val context = LocalContext.current
+    var confirm by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize()) {
         Box(Modifier.weight(1f)) {
             Page("Privacy & Security") {
                 Panel {
-                    SwitchRow(Icons.Outlined.Fingerprint, "Biometric app lock", "Require fingerprint to open", Prefs.biometric) {
-                        Prefs.biometric = it
-                        Nav.snack("No lock is enforced yet")
+                    SwitchRow(Icons.Outlined.Fingerprint, "App lock", "Phone er fingerprint / PIN lagbe", AppPrefs.appLock) { on ->
+                        val secure = context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
+                        if (on && !secure) Nav.snack("Age phone e screen lock set koro")
+                        else AppPrefs.appLock = on
                     }
-                    SwitchRow(Icons.Outlined.Lock, "Local data protection", "Encrypted on-device storage", Prefs.protection) {
-                        Prefs.protection = it
-                        Nav.snack("Stored locally on this device, not encrypted yet")
-                    }
+                    SettingRow(
+                        Icons.Outlined.Lock, "Local data",
+                        if (Persistence.encrypted) "Chat history encrypted (AES-GCM)" else "Not encrypted yet",
+                    )
                     SettingRow(Icons.Outlined.VerifiedUser, "Session security", "Isolated account containers", { Nav.go(Screen.Sessions) })
                 }
                 Panel {
-                    SettingRow(Icons.Outlined.Timeline, "Privacy diagnostics", "Check what stays local", { Nav.info("Diagnostics", "Network is used only inside the manual login session. Chats and identities stay on this device.") })
-                    SettingRow(Icons.Outlined.FileDownload, "Export my data", "Chats, identities, settings", { Nav.snack("Export is not available yet") })
+                    SettingRow(Icons.Outlined.Timeline, "Privacy diagnostics", "Check what stays local", { Nav.info("Diagnostics", "Chats and identities are stored on this device. Messages you send are delivered through muse.ai in each agent's session.") })
+                    SettingRow(Icons.Outlined.FileDownload, "Export my data", "Backup file", { Nav.go(Screen.Storage) })
                 }
                 Note("No telemetry. No cloud sync. No relay server in this design.", Icons.Outlined.VerifiedUser)
             }
         }
         GradientButton("Delete local data", Modifier.padding(12.dp).fillMaxWidth(), Brush.linearGradient(listOf(Color(0xFFB42318), Color(0xFFB42318)))) {
-            Nav.info("Delete local data", "Local data is stored on this device. Delete is not available yet.")
+            confirm = true
         }
     }
+    if (confirm) Confirm(
+        "Sob data delete?", "Chat, agent, photo ar sob login muche jabe. App bondho hoye jabe. Ferot ana jabe na.", "Delete",
+        { confirm = false },
+    ) { context.getSystemService(ActivityManager::class.java)?.clearApplicationUserData() }
+}
+
+@Composable
+private fun Confirm(title: String, body: String, action: String, onDismiss: () -> Unit, onYes: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Card1,
+        title = { Text(title) },
+        text = { Text(body, color = Muted) },
+        confirmButton = { TextButton({ onDismiss(); onYes() }) { Text(action, color = Bad) } },
+        dismissButton = { TextButton(onDismiss) { Text("Cancel", color = Mention) } },
+    )
 }
 
 @Composable
 fun AppearanceScreen() = Page("Appearance") {
     Section("Theme")
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        listOf("Dark", "Light", "System").forEachIndexed { i, label ->
-            val shape = RoundedCornerShape(16.dp)
-            Column(
-                Modifier.weight(1f).clip(shape).background(Card1).border(1.dp, if (Prefs.theme == i) Purple else Line, shape)
-                    .clickable { Prefs.theme = i; if (i > 0) Nav.snack("Dark theme only for now") }.padding(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Box(Modifier.size(52.dp).clip(RoundedCornerShape(10.dp)).background(if (i == 1) Color.White else if (i == 0) Bg else Muted), contentAlignment = Alignment.BottomEnd) {
-                    Box(Modifier.padding(8.dp).size(28.dp, 12.dp).clip(CircleShape).background(Blue))
-                }
-                Text(label, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                Text(if (Prefs.theme == i) "✓" else " ", color = Mention)
-            }
-        }
-    }
+    Segments(listOf("Dark", "Light", "System"), AppPrefs.theme) { AppPrefs.theme = it }
     Section("Accent color")
     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        listOf(Purple, Color(0xFF35D9C6), Color(0xFFB4490A), Color(0xFFB4236C), Color(0xFF344055)).forEachIndexed { i, color ->
-            Box(Modifier.size(36.dp).border(2.dp, if (Prefs.accent == i) Purple else Color.Transparent, CircleShape).padding(4.dp).clip(CircleShape).background(color).clickable { Prefs.accent = i })
+        Accents.forEachIndexed { i, pair ->
+            Box(Modifier.size(36.dp).border(2.dp, if (AppPrefs.accent == i) Fg else Color.Transparent, CircleShape).padding(4.dp).clip(CircleShape).background(pair.first).clickable { AppPrefs.accent = i })
         }
     }
     Section("Font size")
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("A", fontSize = 12.sp)
-        Slider(Prefs.font, { Prefs.font = it }, Modifier.weight(1f).padding(horizontal = 10.dp))
-        Text("A", fontSize = 22.sp, fontWeight = FontWeight.Bold)
-    }
+    val sizes = listOf(0.85f, 1f, 1.15f, 1.3f)
+    Segments(listOf("Small", "Normal", "Large", "Huge"), sizes.indexOf(AppPrefs.fontScale)) { AppPrefs.fontScale = sizes[it] }
     Section("Chat density")
-    Segments(listOf("Comfortable", "Compact"), Prefs.density) { Prefs.density = it }
-    Section("Preview")
-    val size = (12f + Prefs.font * 7f).sp
-    val pad = if (Prefs.density == 0) 12.dp else 6.dp
-    Panel {
-        Row(Modifier.padding(10.dp), verticalAlignment = Alignment.Bottom) {
-            Avatar("agent_01", 28.dp)
-            Column(Modifier.padding(start = 6.dp).clip(RoundedCornerShape(16.dp)).background(Card2).padding(pad)) {
-                Text(Store.identity("agent_01").name, color = Mention, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                Text("Preview bubble — @${Store.identity("agent_01").handle}", fontSize = size)
-            }
-        }
-        Box(Modifier.align(Alignment.End).padding(10.dp).clip(RoundedCornerShape(16.dp)).background(Accent).padding(pad)) {
-            Text("Looks clean.", fontSize = size)
-        }
-    }
+    Segments(listOf("Comfortable", "Compact"), if (AppPrefs.compact) 1 else 0) { AppPrefs.compact = it == 1 }
 }
 
 @Composable
 fun StorageScreen() = Page("Storage", "On this device") {
-    val parts = listOf(
-        Triple("Messages", 59, Color(0xFF1877FF)), Triple("Avatars", 23, Color(0xFF0D9488)),
-        Triple("Cache", Prefs.cache, Color(0xFFF5A524)), Triple("Attachments", 15, Color(0xFF98A2B3)),
-    )
-    Panel {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("${parts.sumOf { it.second }} MB used", fontWeight = FontWeight.Bold)
-            Text("Local Musenger data · sample figures", color = Muted, fontSize = 13.sp)
-            Row(Modifier.fillMaxWidth().height(12.dp).clip(CircleShape)) {
-                parts.filter { it.second > 0 }.forEach { Box(Modifier.weight(it.second.toFloat()).fillMaxHeight().background(it.third)) }
-            }
-            parts.chunked(2).forEach { row ->
-                Row {
-                    row.forEach { (name, mb, color) ->
-                        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-                            Box(Modifier.size(9.dp).background(color))
-                            Text(" $name $mb MB", fontSize = 12.sp, color = Muted)
-                        }
-                    }
-                }
-            }
+    val context = LocalContext.current
+    var version by remember { mutableStateOf(0) }
+    var pending by remember { mutableStateOf<String?>(null) }
+    fun size(f: java.io.File): Long = f.walkBottomUp().filter { it.isFile }.sumOf { it.length() }
+    fun label(bytes: Long) = if (bytes < 1_048_576) "${bytes / 1024} KB" else "${bytes / 1_048_576} MB"
+    val history = remember(version) { size(java.io.File(context.filesDir, "musenger_store.json")) }
+    val photos = remember(version) { size(java.io.File(context.filesDir, "avatars")) }
+    val cache = remember(version) { size(context.cacheDir) }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            val ok = runCatching {
+                context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(Persistence.export().toByteArray()) }
+            }.isSuccess
+            Nav.snack(if (ok) "Backup saved" else "Backup save hoy nai")
+        }
+    }
+    val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            pending = runCatching {
+                context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() }
+            }.getOrNull()
+            if (pending == null) Nav.snack("File pora gelo na")
         }
     }
     Panel {
-        SettingRow(Icons.Outlined.ChatBubbleOutline, "Local message history", "59 MB")
-        SettingRow(Icons.Outlined.Image, "Avatar storage", "23 MB")
-        SettingRow(Icons.Outlined.Archive, "Cached media", "${Prefs.cache} MB")
-        SettingRow(Icons.Outlined.AttachFile, "Attachments", "15 MB")
+        SettingRow(Icons.Outlined.ChatBubbleOutline, "Local message history", label(history))
+        SettingRow(Icons.Outlined.Image, "Avatar photos", label(photos))
+        SettingRow(Icons.Outlined.Archive, "App cache", label(cache))
     }
+    SoftButton("Clear cache") {
+        context.cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+        version++
+        Nav.snack("Cache cleared")
+    }
+    Section("Backup and restore")
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        SoftButton("Clear cache", Modifier.weight(1f)) { Prefs.cache = 0; Nav.snack("Sample cache figure cleared") }
-        SoftButton("Export", Modifier.weight(1f)) { Nav.snack("Export is not available yet") }
+        SoftButton("Export", Modifier.weight(1f)) { save.launch("musenger-backup.json") }
+        SoftButton("Import", Modifier.weight(1f)) { open.launch(arrayOf("*/*")) }
     }
-    GradientButton("Backup and restore") { Nav.info("Backup and Restore", "Export/import is not available yet. Local data is stored on this device.") }
+    Note("Backup file encrypted NA. Login ar photo backup e thake na.", Icons.Outlined.Info)
+    pending?.let { text ->
+        Confirm(
+            "Backup restore?", "Ekhonkar chat ar agent backup diye replace hobe, sob session e abar login lagbe.", "Replace",
+            { pending = null },
+        ) {
+            Nav.snack(if (Persistence.import(text)) "Restore hoyeche" else "Eta valid Musenger backup na")
+            version++
+        }
+    }
 }

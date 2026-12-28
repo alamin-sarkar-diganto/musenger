@@ -61,14 +61,14 @@ fun HomeScreen() {
                 items(list, key = { it.id }) { c ->
                     PersonRow(
                         titleOf(c), previewOf(c),
-                        leading = { if (c.isGroup) Letter(c.title) else Avatar(c.memberIds.first { it != ME }) },
+                        leading = { if (c.isGroup) GroupAvatar(c, 44.dp) else Avatar(c.memberIds.first { it != ME }) },
                         onClick = { Nav.go(Screen.Chat(c.id)) },
                     ) {
                         Column(horizontalAlignment = Alignment.End) {
                             Text(c.time, color = Muted, fontSize = 12.sp)
                             if (c.unread > 0) {
                                 Box(Modifier.padding(top = 4.dp).size(20.dp).clip(CircleShape).background(Accent), contentAlignment = Alignment.Center) {
-                                    Text("${c.unread}", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    Text("${c.unread}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }

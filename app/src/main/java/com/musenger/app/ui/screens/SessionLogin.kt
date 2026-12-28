@@ -7,11 +7,11 @@ import android.graphics.Color
 import android.net.Uri
 import android.os.Message
 import android.view.ViewGroup
-import android.webkit.CookieManager
+import android.widget.FrameLayout
+import androidx.activity.compose.BackHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.*
@@ -23,10 +23,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.webkit.ProfileStore
-import androidx.webkit.WebViewCompat
-import androidx.webkit.WebViewFeature
 import com.musenger.app.Nav
+import com.musenger.app.data.ReplyEngine
+import com.musenger.app.data.SessionProfile
 import com.musenger.app.data.Store
 import com.musenger.app.ui.components.Note
 import com.musenger.app.ui.components.SoftButton
@@ -41,10 +40,6 @@ import com.musenger.app.ui.components.TopBar
  * background + loading state so slow page never looks dead black.
  * Musenger never sees/stores login code, never auto-sends.
  */
-private fun sanitizeUserAgent(raw: String): String =
-    raw.replace("; wv)", ")")
-        .replace(Regex("""Version/\d+(?:\.\d+)*\s+"""), "")
-
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun SessionLoginScreen(agentId: String) {
@@ -55,38 +50,31 @@ fun SessionLoginScreen(agentId: String) {
     var loading by remember { mutableStateOf(true) }
     var currentUrl by remember { mutableStateOf("") }
 
+    var container by remember { mutableStateOf<FrameLayout?>(null) }
+
+    // The hidden engine WebView for this agent must not run while logging in.
+    LaunchedEffect(agentId) { ReplyEngine.release(agentId) }
+
+    BackHandler {
+        val box = container
+        val web = webView
+        if (box != null && box.childCount > 1) {
+            val popup = box.getChildAt(box.childCount - 1) as WebView
+            box.removeView(popup)
+            popup.destroy()
+        } else if (web != null && web.canGoBack()) web.goBack()
+        else Nav.back()
+    }
+
     fun configure(wv: WebView, isPopup: Boolean) {
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            val profile = ProfileStore.getInstance()
-                .getOrCreateProfile("musenger_$agentId")
-            WebViewCompat.setProfile(wv, profile.name)
-            val cm = WebViewCompat.getProfile(wv).cookieManager
-            cm.setAcceptCookie(true)
-            cm.setAcceptThirdPartyCookies(wv, true)
-        } else {
-            val cm = CookieManager.getInstance()
-            cm.setAcceptCookie(true)
-            cm.setAcceptThirdPartyCookies(wv, true)
-        }
+        SessionProfile.apply(wv, agentId, context)
         wv.setBackgroundColor(Color.WHITE)
         wv.settings.apply {
-            javaScriptEnabled = true
-            domStorageEnabled = true
-            databaseEnabled = true
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = true
-            allowFileAccess = false
-            allowContentAccess = true
-            mediaPlaybackRequiresUserGesture = false
-            useWideViewPort = true
-            loadWithOverviewMode = true
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false
-            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            val baseUa = runCatching { WebSettings.getDefaultUserAgent(context) }
-                .getOrElse { userAgentString }
-            userAgentString = sanitizeUserAgent(baseUa)
         }
         wv.webViewClient = object : WebViewClient() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -94,11 +82,7 @@ fun SessionLoginScreen(agentId: String) {
             }
             override fun onPageFinished(view: WebView?, url: String?) {
                 if (!isPopup) { loading = false; loadError = null; currentUrl = url ?: "" }
-                if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) && view != null) {
-                    runCatching { WebViewCompat.getProfile(view).cookieManager.flush() }
-                } else {
-                    CookieManager.getInstance().flush()
-                }
+                if (view != null) SessionProfile.flush(view)
             }
             override fun onReceivedError(
                 view: WebView?, request: WebResourceRequest?, error: WebResourceError?,
@@ -124,14 +108,15 @@ fun SessionLoginScreen(agentId: String) {
                 view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message?,
             ): Boolean {
                 if (resultMsg == null || view == null) return false
-                val popup = WebView(context)
+                val popup = WebView(view.context)
                 popup.layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,
                 )
                 configure(popup, isPopup = true)
-                (view.parent as? ViewGroup)?.addView(popup)
                 val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                val box = container ?: return false
+                box.addView(popup)
                 transport.webView = popup
                 resultMsg.sendToTarget()
                 return true
@@ -168,30 +153,38 @@ fun SessionLoginScreen(agentId: String) {
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SoftButton("Retry", Modifier.weight(1f)) {
-                    loadError = null; loading = true; webView?.loadUrl("https://muse.ai/")
+                    loadError = null; loading = true; webView?.loadUrl(SessionProfile.HOME)
                 }
                 SoftButton("Browser e kholo", Modifier.weight(1f)) {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://muse.ai/")))
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SessionProfile.HOME)))
                 }
             }
+        }
+        if (!SessionProfile.isolated) {
+            Note(
+                "Ei phone er WebView alada profile support kore na: sob agent EKTAI Muse account e login thakbe. Android System WebView update koro.",
+                Icons.Outlined.VerifiedUser,
+            )
         }
         AndroidView(
             modifier = Modifier.weight(1f).fillMaxWidth(),
             factory = { ctx ->
-                WebView(ctx).apply {
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                    )
-                    configure(this, isPopup = false)
-                    loadUrl("https://muse.ai/")
-                    webView = this
+                val match = ViewGroup.LayoutParams.MATCH_PARENT
+                FrameLayout(ctx).also { box ->
+                    val wv = WebView(ctx)
+                    configure(wv, isPopup = false)
+                    box.addView(wv, FrameLayout.LayoutParams(match, match))
+                    wv.loadUrl(SessionProfile.HOME)
+                    webView = wv
+                    container = box
                 }
             },
-            onRelease = { wv ->
+            onRelease = { box ->
                 webView = null
-                wv.stopLoading()
-                wv.destroy()
+                container = null
+                val children = (0 until box.childCount).map { box.getChildAt(it) as WebView }
+                box.removeAllViews()
+                children.forEach { it.stopLoading(); it.destroy() }
             },
         )
         Row(
@@ -205,13 +198,11 @@ fun SessionLoginScreen(agentId: String) {
             }
             SoftButton("Disconnect", Modifier.weight(1f)) {
                 agent.sessionNo?.let { Store.setSession(it, false) }
+                ReplyEngine.clearSession(agentId)
                 webView?.let { wv ->
-                    if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                        ProfileStore.getInstance().deleteProfile("musenger_$agentId")
-                    }
                     wv.clearCache(true)
                     loading = true
-                    wv.loadUrl("https://muse.ai/")
+                    wv.loadUrl(SessionProfile.HOME)
                 }
                 Nav.snack("${agent.name} disconnected")
             }

@@ -72,6 +72,7 @@ fun Bubble(
     onSwipeReply: () -> Unit = {},
 ) {
     val own = m.senderId == ME
+    val ink = if (own) Color.White else Fg
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val threshold = with(density) { 64.dp.toPx() }
@@ -117,26 +118,26 @@ fun Bubble(
                 Modifier.widthIn(max = 280.dp).width(IntrinsicSize.Max).clip(shape)
                     .background(if (own) theme.ownBubble else SolidColor(theme.incoming))
                     .combinedClickable(onClick = onTap, onLongClick = onHold)
-                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                    .padding(horizontal = 12.dp, vertical = if (AppPrefs.compact) 5.dp else 9.dp),
             ) {
                 if (!own && showName) Text(Store.identity(m.senderId).name, color = theme.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 m.replyTo?.let { Store.message(it) }?.let { q ->
                     Row(
                         Modifier.padding(vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                            .background(Color.White.copy(alpha = 0.10f)).height(IntrinsicSize.Min),
+                            .background(ink.copy(alpha = 0.10f)).height(IntrinsicSize.Min),
                     ) {
                         Box(Modifier.width(3.dp).fillMaxHeight().background(if (own) Color.White else theme.accent))
                         Text(
                             Store.identity(q.senderId).name + " · " + Store.plain(q.text),
                             fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
-                            color = Color.White.copy(alpha = 0.8f), modifier = Modifier.padding(8.dp),
+                            color = ink.copy(alpha = 0.8f), modifier = Modifier.padding(8.dp),
                         )
                     }
                 }
-                Text(rich(m.text, own, theme.accent), fontSize = 15.sp, lineHeight = 21.sp)
+                Text(rich(m.text, own, theme.accent), color = ink, fontSize = 15.sp, lineHeight = 21.sp)
                 Text(
                     if (own) Store.deliveryLabel(m.id) ?: m.time else m.time,
-                    fontSize = 11.sp, color = Color.White.copy(alpha = 0.6f),
+                    fontSize = 11.sp, color = ink.copy(alpha = 0.6f),
                     modifier = Modifier.align(Alignment.End).clickable { if (own) com.musenger.app.data.ReplyEngine.retry(m.id) },
                 )
             }
@@ -230,11 +231,13 @@ fun ChatScreen(id: String, highlight: Int?) {
     var replyTo by remember { mutableStateOf<Message?>(null) }
     val list = Store.messages.filter { it.conversationId == id }
     val state = rememberLazyListState()
+    var jumped by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(list.size) {
-        val at = list.indexOfFirst { it.id == highlight }
+        val at = if (jumped) -1 else list.indexOfFirst { it.id == highlight }
+        jumped = true
         if (list.isNotEmpty()) state.scrollToItem(if (at >= 0) at else list.lastIndex)
+        Store.markRead(id)
     }
-    LaunchedEffect(id) { Store.markRead(id) }
     val other = c.memberIds.firstOrNull { it != ME } ?: ME
 
     Column(Modifier.fillMaxSize().background(theme.background)) {
@@ -242,7 +245,7 @@ fun ChatScreen(id: String, highlight: Int?) {
             title = titleOf(c),
             subtitle = if (c.isGroup) "${c.memberIds.size} members · ${theme.name} theme"
             else "@${Store.identity(other).handle} · Session ${Store.status(other).lowercase()}",
-            leading = { if (c.isGroup) Letter(c.title, 40.dp) else Avatar(other, 40.dp) },
+            leading = { if (c.isGroup) GroupAvatar(c, 40.dp) else Avatar(other, 40.dp) },
             onTitle = { Nav.go(if (c.isGroup) Screen.GroupInfo(id) else Screen.AgentProfile(other)) },
         ) {
             if (c.isGroup) IconAction(Icons.Outlined.Palette, "Group theme") { Nav.go(Screen.GroupInfo(id)) }
@@ -253,13 +256,10 @@ fun ChatScreen(id: String, highlight: Int?) {
             state = state,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             contentPadding = PaddingValues(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (AppPrefs.compact) 4.dp else 10.dp),
         ) {
-            itemsIndexed(list, key = { _, m -> m.id }) { i, m ->
+            itemsIndexed(list, key = { _, m -> m.id }) { _, m ->
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (i == 0) {
-                        Text("Today", fontSize = 12.sp, color = Muted, modifier = Modifier.padding(bottom = 10.dp).clip(CircleShape).background(Card1).padding(horizontal = 12.dp, vertical = 4.dp))
-                    }
                     Bubble(
                         m, highlighted = m.id == highlight, theme = theme,
                         onHold = { menu = m },
@@ -312,7 +312,7 @@ fun ThreadScreen(rootId: Int) {
         Store.messages.forEach { if (it.replyTo in ids) { ids.add(it.id); out.add(it) } }
         out
     }
-    val title = if (root.conversationId == DEMO_THREAD) "Team Core" else conv?.let { titleOf(it) } ?: "Chat"
+    val title = conv?.let { titleOf(it) } ?: "Chat"
     Column(Modifier.fillMaxSize().background(theme.background)) {
         TopBar(title, "Reply thread", leading = { Letter(title, 40.dp) })
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

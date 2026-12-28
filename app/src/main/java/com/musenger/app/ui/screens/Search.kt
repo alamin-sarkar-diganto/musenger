@@ -28,7 +28,7 @@ private fun marked(text: String, query: String): AnnotatedString = buildAnnotate
         val at = text.indexOf(query, from, ignoreCase = true)
         if (at < 0) break
         append(text.substring(from, at))
-        withStyle(SpanStyle(color = Color.White, background = Blue.copy(alpha = 0.4f))) { append(text.substring(at, at + query.length)) }
+        withStyle(SpanStyle(color = Fg, background = Blue.copy(alpha = 0.4f))) { append(text.substring(at, at + query.length)) }
         from = at + query.length
     }
     append(text.substring(from))
@@ -45,7 +45,7 @@ private fun Hit(m: Message, query: String, selected: Boolean = false, onClick: (
 
 @Composable
 fun GlobalSearchScreen() {
-    var query by rememberSaveable { mutableStateOf("blueprint") }
+    var query by rememberSaveable { mutableStateOf("") }
     var tab by rememberSaveable { mutableStateOf(0) }
     val q = query.trim()
     val messages = if (q.isEmpty()) emptyList() else Store.searchable().filter { Store.plain(it.text).contains(q, true) }
@@ -64,7 +64,7 @@ fun GlobalSearchScreen() {
             }
             if (tab != 2 && groups.isNotEmpty()) {
                 Section("Groups")
-                groups.forEach { c -> PersonRow(c.title, "${c.memberIds.size} members", { Letter(c.title, 40.dp) }, { Nav.go(Screen.Chat(c.id)) }) }
+                groups.forEach { c -> PersonRow(c.title, "${c.memberIds.size} members", { GroupAvatar(c, 40.dp) }, { Nav.go(Screen.Chat(c.id)) }) }
             }
             if (tab != 1 && agents.isNotEmpty()) {
                 Section("Agents")
@@ -79,7 +79,7 @@ fun GlobalSearchScreen() {
 @Composable
 fun ConversationSearchScreen(id: String) {
     val c = Store.conversation(id) ?: return
-    var query by rememberSaveable { mutableStateOf(if (id == TEAM) "audit" else "") }
+    var query by rememberSaveable { mutableStateOf("") }
     var index by rememberSaveable { mutableStateOf(0) }
     val q = query.trim()
     val hits = if (q.isEmpty()) emptyList() else Store.searchable().filter { it.conversationId == id && Store.plain(it.text).contains(q, true) }

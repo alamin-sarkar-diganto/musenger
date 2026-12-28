@@ -1,5 +1,13 @@
 package com.musenger.app
 
+import android.app.Activity
+import android.app.KeyguardManager
+import android.os.SystemClock
+import android.view.WindowManager
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import com.musenger.app.data.AppPrefs
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -18,16 +26,82 @@ import androidx.compose.ui.unit.dp
 import com.musenger.app.ui.screens.*
 import com.musenger.app.ui.theme.*
 
+private const val LOCK_GRACE_MS = 30_000L
+
+/** Process-wide, so rotation does not ask again. */
+private object Lock {
+    var locked by mutableStateOf(true)
+    var prompting = false
+    var leftAt = 0L
+}
+
 class MainActivity : ComponentActivity() {
+    private val unlock = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        Lock.prompting = false
+        if (it.resultCode == Activity.RESULT_OK) Lock.locked = false
+    }
+
+    private fun askUnlock() {
+        if (Lock.prompting) return
+        val km = getSystemService(KeyguardManager::class.java)
+        @Suppress("DEPRECATION")
+        val intent = km?.createConfirmDeviceCredentialIntent("Musenger", "Unlock")
+        if (km == null || !km.isDeviceSecure || intent == null) { Lock.locked = false; return }
+        Lock.prompting = true
+        unlock.launch(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        com.musenger.app.data.Notify.foreground = true
+        if (!AppPrefs.appLock) { Lock.locked = false; return }
+        if (Lock.leftAt > 0 && SystemClock.elapsedRealtime() - Lock.leftAt > LOCK_GRACE_MS) Lock.locked = true
+        Lock.leftAt = 0
+        if (Lock.locked) askUnlock()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        com.musenger.app.data.Notify.foreground = false
+        if (!isChangingConfigurations && !Lock.locked) Lock.leftAt = SystemClock.elapsedRealtime()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppPrefs.init(this)
+        com.musenger.app.data.Notify.init(this)
         com.musenger.app.data.Persistence.init(this)
         com.musenger.app.data.ReplyEngine.init(this)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-        )
-        setContent { MusengerTheme { Surface(color = Bg, contentColor = androidx.compose.ui.graphics.Color.White) { App() } } }
+        enableEdgeToEdge()
+        setContent {
+            MusengerTheme {
+                val light = isLight
+                SideEffect {
+                    val style = if (light) SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    else SystemBarStyle.dark(Color.TRANSPARENT)
+                    enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+                    // Hides chat content from screenshots and the recent-apps preview.
+                    if (AppPrefs.appLock) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    else window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+                val density = LocalDensity.current
+                CompositionLocalProvider(LocalDensity provides Density(density.density, density.fontScale * AppPrefs.fontScale)) {
+                    Surface(color = Bg, contentColor = Fg) {
+                        if (AppPrefs.appLock && Lock.locked) {
+                            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                TextButton(onClick = { askUnlock() }) { Text("Musenger locked · Unlock", color = Mention) }
+                            }
+                        } else App()
+                    }
+                }
+            }
+        }
+        com.musenger.app.data.ReplyEngine.attach(findViewById(android.R.id.content))
+    }
+
+    override fun onDestroy() {
+        com.musenger.app.data.ReplyEngine.detach(findViewById(android.R.id.content))
+        super.onDestroy()
     }
 }
 

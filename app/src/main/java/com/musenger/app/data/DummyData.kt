@@ -3,6 +3,9 @@ package com.musenger.app.data
 import androidx.compose.runtime.*
 import com.musenger.app.R
 import com.musenger.app.model.*
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 const val ME = "user_01"
 const val EVERYONE = "everyone"
@@ -35,6 +38,12 @@ object Store {
     fun update(value: Identity) {
         val i = identities.indexOfFirst { it.id == value.id }
         if (i >= 0) identities[i] = value
+        // One session slot belongs to one agent.
+        value.sessionNo?.let { n ->
+            identities.indices.forEach { j ->
+                if (identities[j].id != value.id && identities[j].sessionNo == n) identities[j] = identities[j].copy(sessionNo = null)
+            }
+        }
         Persistence.save()
     }
 
@@ -82,6 +91,7 @@ object Store {
 
     fun removeSession(number: Int) {
         sessions.removeAll { it.number == number }
+        identities.filter { it.sessionNo == number }.forEach { ReplyEngine.clearSession(it.id) }
         identities.filter { it.sessionNo == number }.forEach { update(it.copy(sessionNo = null)) }
         Persistence.save()
     }
@@ -107,25 +117,31 @@ object Store {
         return id
     }
 
-    fun createGroup(name: String, memberIds: List<String>, themeId: String = "midnight"): String {
+    fun createGroup(name: String, memberIds: List<String>, themeId: String = "midnight", photo: String? = null): String {
         val id = "group_${nextId++}"
-        conversations.add(0, Conversation(id, name, true, listOf(ME) + memberIds.distinct(), "Group created locally", null, "Now", themeId = themeId))
+        conversations.add(0, Conversation(id, name, true, listOf(ME) + memberIds.distinct(), "Group created locally", null, "Now", themeId = themeId, photo = photo))
         Persistence.save()
         return id
     }
 
     val messages = mutableStateListOf<Message>()
 
-    val archive = emptyList<Message>()
-
     private var nextId = 200
     fun peekNextId() = nextId
     fun restoreNextId(value: Int) { if (value > nextId) nextId = value }
-    private val sentIds = mutableStateListOf<Int>()
 
-    fun searchable(): List<Message> = archive + messages.filter { it.id in sentIds }
-    fun message(id: Int) = messages.firstOrNull { it.id == id } ?: archive.firstOrNull { it.id == id }
-    fun sentThisSession(id: Int) = id in sentIds
+    fun searchable(): List<Message> = messages
+    fun message(id: Int) = messages.firstOrNull { it.id == id }
+
+    private fun now() = SimpleDateFormat("d MMM, h:mm a", Locale.US).format(Date())
+
+    /** Newest conversation goes to the top of the chat list. */
+    private fun touch(conversationId: String, body: String, senderId: String, time: String, unread: Int) {
+        val i = conversations.indexOfFirst { it.id == conversationId }
+        if (i < 0) return
+        val c = conversations.removeAt(i)
+        conversations.add(0, c.copy(preview = body, previewSenderId = senderId, time = time, unread = c.unread + unread))
+    }
 
     /** Turns typed @handles into permanent ids. */
     fun encode(text: String): String = Regex("@([A-Za-z0-9_]+)").replace(text) { m ->
@@ -140,11 +156,9 @@ object Store {
     fun send(conversationId: String, text: String, replyTo: Int? = null) {
         val body = encode(text.trim())
         if (body.isEmpty()) return
-        val m = Message(nextId++, conversationId, ME, body, "Now", replyTo)
+        val m = Message(nextId++, conversationId, ME, body, now(), replyTo)
         messages.add(m)
-        sentIds.add(m.id)
-        val i = conversations.indexOfFirst { it.id == conversationId }
-        if (i >= 0) conversations[i] = conversations[i].copy(preview = body, previewSenderId = ME, time = "Now")
+        touch(conversationId, body, ME, m.time, 0)
         route(m)
         Persistence.save()
     }
@@ -154,9 +168,11 @@ object Store {
         val ids = Regex("<@([a-z0-9_]+)>").findAll(message.text).map { it.groupValues[1] }.toSet()
         val members = conversation(message.conversationId)?.memberIds ?: emptyList()
         val memberAgents = agents.filter { it.id in members }.map { it.id }
+        val repliedTo = message.replyTo?.let { message(it)?.senderId }
         val targets = when {
             EVERYONE in ids -> memberAgents
             ids.isNotEmpty() -> ids.filter { it in memberAgents }
+            repliedTo != null && repliedTo in memberAgents -> listOf(repliedTo)
             else -> memberAgents
         }
         targets.distinct().forEach { agentId ->
@@ -172,13 +188,14 @@ object Store {
         val body = text.trim()
         if (body.isEmpty()) return
         if (messages.any { it.senderId == agentId && it.replyTo == replyToMsgId && it.text == body }) return
-        val m = Message(nextId++, conversationId, agentId, body, "Now", replyToMsgId)
+        if (conversation(conversationId) == null) return
+        val m = Message(nextId++, conversationId, agentId, body, now(), replyToMsgId)
         messages.add(m)
-        val i = conversations.indexOfFirst { it.id == conversationId }
-        if (i >= 0) conversations[i] = conversations[i].copy(
-            preview = body, previewSenderId = agentId, time = "Now",
-            unread = conversations[i].unread + 1,
-        )
+        touch(conversationId, body, agentId, m.time, 1)
+        conversation(conversationId)?.let { c ->
+            val mine = body.contains("@" + identity(ME).handle, true) || body.contains("@" + EVERYONE, true)
+            Notify.reply(c, identity(agentId).name, body, mine)
+        }
         Persistence.save()
     }
 
@@ -200,6 +217,17 @@ object Store {
         }
     }
 
+    fun changeConversation(id: String, change: (Conversation) -> Conversation) {
+        val i = conversations.indexOfFirst { it.id == id }
+        if (i >= 0) { conversations[i] = change(conversations[i]); Persistence.save() }
+    }
+
+    fun updateGroup(id: String, title: String, agentIds: List<String>) {
+        changeConversation(id) { it.copy(title = title, memberIds = listOf(ME) + agentIds.distinct()) }
+        val ids = messages.filter { it.conversationId == id }.map { it.id }.toSet()
+        executions.removeAll { it.messageId in ids && it.state == "QUEUED" && it.agentId !in agentIds }
+    }
+
     fun setGroupTheme(conversationId: String, themeId: String) {
         val i = conversations.indexOfFirst { it.id == conversationId }
         if (i >= 0) { conversations[i] = conversations[i].copy(themeId = themeId); Persistence.save() }
@@ -215,6 +243,10 @@ object Store {
 
     fun leave(conversationId: String) {
         conversations.removeAll { it.id == conversationId }
+        // History stays; only work still waiting to be sent is dropped.
+        val ids = messages.filter { it.conversationId == conversationId }.map { it.id }.toSet()
+        executions.removeAll { it.messageId in ids && it.state != "REPLIED" }
+        ReplyEngine.cancelConversation(conversationId)
         Persistence.save()
     }
 }

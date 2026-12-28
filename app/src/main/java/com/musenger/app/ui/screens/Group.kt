@@ -59,13 +59,13 @@ fun NewGroupScreen() {
     var picked by rememberSaveable { mutableStateOf("agent_01,agent_02,agent_03") }
     var themeId by rememberSaveable { mutableStateOf("midnight") }
     val selected = picked.split(",").filter { it.isNotEmpty() }
+    var photo by rememberSaveable { mutableStateOf<String?>(null) }
+    val choosePhoto = rememberPhotoPicker { photo = it }
     Column(Modifier.fillMaxSize()) {
         TopBar("New Group") { IconAction(Icons.Outlined.Close, "Close") { Nav.back() } }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Column(Modifier.fillMaxWidth().clickable { Nav.snack("Group avatar picking is not available yet") }, horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.size(64.dp).clip(CircleShape).background(Card2).border(1.dp, Line, CircleShape), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Outlined.Group, null, tint = Mention, modifier = Modifier.size(30.dp))
-                }
+            Column(Modifier.fillMaxWidth().clickable { choosePhoto() }, horizontalAlignment = Alignment.CenterHorizontally) {
+                GroupAvatar(name.ifBlank { "G" }, photo, 64.dp)
                 Text("Choose group avatar", color = Mention, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.padding(top = 6.dp))
             }
             Text("Group name", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = Muted)
@@ -88,7 +88,7 @@ fun NewGroupScreen() {
         GradientButton("Create group · ${selected.size} selected", Modifier.padding(12.dp).fillMaxWidth()) {
             if (name.isBlank() || selected.isEmpty()) Nav.snack("Add a name and at least one agent")
             else {
-                val id = Store.createGroup(name.trim(), selected, themeId)
+                val id = Store.createGroup(name.trim(), selected, themeId, photo)
                 Nav.back()
                 Nav.go(Screen.Chat(id))
             }
@@ -110,23 +110,24 @@ private fun ActionTile(icon: ImageVector, label: String, modifier: Modifier, onC
 @Composable
 fun GroupInfoScreen(id: String) {
     val c = Store.conversation(id) ?: return
-    var mentionsOnly by rememberSaveable { mutableStateOf(true) }
-    var muted by rememberSaveable { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    val choosePhoto = rememberPhotoPicker { path -> Store.changeConversation(id) { it.copy(photo = path) } }
     Column(Modifier.fillMaxSize()) {
-        TopBar("Group Info") { IconAction(Icons.Outlined.Edit, "Edit") { Nav.snack("Group editing is not available yet") } }
+        TopBar("Group Info") { IconAction(Icons.Outlined.Edit, "Edit") { editing = true } }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                Letter(c.title, 56.dp)
+                Box(Modifier.clickable { choosePhoto() }) { GroupAvatar(c, 72.dp) }
+                Text("Photo bodlate tap koro", color = Muted, fontSize = 12.sp)
                 Text(c.title, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
                 Text("${c.memberIds.size} members · ${groupTheme(c.themeId).name} theme · Created locally", color = Muted, fontSize = 13.sp)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 ActionTile(Icons.Outlined.Search, "Search", Modifier.weight(1f)) { Nav.go(Screen.ConversationSearch(id)) }
-                ActionTile(Icons.Outlined.NotificationsNone, if (muted) "Unmute" else "Mute", Modifier.weight(1f)) {
-                    muted = !muted
-                    Nav.snack(if (muted) "Group muted on this device" else "Group unmuted")
+                ActionTile(Icons.Outlined.NotificationsNone, if (c.muted) "Unmute" else "Mute", Modifier.weight(1f)) {
+                    Store.changeConversation(id) { it.copy(muted = !c.muted) }
+                    Nav.snack(if (c.muted) "Group unmuted" else "Group muted on this device")
                 }
-                ActionTile(Icons.Outlined.FileDownload, "Export", Modifier.weight(1f)) { Nav.snack("Export is not available yet") }
+                ActionTile(Icons.Outlined.FileDownload, "Backup", Modifier.weight(1f)) { Nav.go(Screen.Storage) }
             }
             Section("Group theme")
             Text("Applies to this group only: background, your bubbles and accents.", color = Muted, fontSize = 13.sp)
@@ -142,8 +143,8 @@ fun GroupInfoScreen(id: String) {
                     { if (m == ME) Nav.go(Screen.UserProfile) else Nav.go(Screen.AgentProfile(m)) },
                 ) { if (m != ME) Dot(Store.connected(m)) }
             }
-            SettingRow(Icons.Outlined.NotificationsNone, "Notifications", if (mentionsOnly) "Mentions only" else "All messages") {
-                Toggle(mentionsOnly) { mentionsOnly = it }
+            SettingRow(Icons.Outlined.NotificationsNone, "Notifications", if (c.mentionsOnly) "Mentions only" else "All messages") {
+                Toggle(c.mentionsOnly) { v -> Store.changeConversation(id) { it.copy(mentionsOnly = v) } }
             }
             Row(
                 Modifier.fillMaxWidth().clickable { Store.leave(id); Nav.reset(Screen.Home) }.padding(12.dp),
@@ -153,5 +154,33 @@ fun GroupInfoScreen(id: String) {
                 Text("Leave group", color = Bad, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 10.dp))
             }
         }
+    }
+
+    if (editing) {
+        var title by remember { mutableStateOf(c.title) }
+        var picked by remember { mutableStateOf(c.memberIds.filter { it != ME }) }
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            containerColor = Card1,
+            title = { Text("Edit group") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Field(title, { title = it }, "Group name")
+                    Store.agents.forEach { a ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(a.id in picked, { on -> picked = if (on) picked + a.id else picked - a.id })
+                            Text(a.name)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton({
+                    if (title.isBlank() || picked.isEmpty()) Nav.snack("Add a name and at least one agent")
+                    else { Store.updateGroup(id, title.trim(), picked); editing = false }
+                }) { Text("Save", color = Mention) }
+            },
+            dismissButton = { TextButton({ editing = false }) { Text("Cancel", color = Mention) } },
+        )
     }
 }

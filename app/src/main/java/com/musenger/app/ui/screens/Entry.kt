@@ -40,7 +40,7 @@ fun SplashScreen() {
         else Nav.replace(Screen.Onboarding)
     }
     Column(
-        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Bg, Bg, Color(0xFF2A2470), Bg))),
+        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF05080F), Color(0xFF05080F), Color(0xFF2A2470), Color(0xFF05080F)))),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(Modifier.weight(1f))

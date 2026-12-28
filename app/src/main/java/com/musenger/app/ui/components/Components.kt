@@ -1,5 +1,7 @@
 package com.musenger.app.ui.components
 
+import androidx.compose.ui.graphics.asImageBitmap
+import com.musenger.app.data.Photos
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -36,7 +38,10 @@ import com.musenger.app.ui.theme.*
 fun Avatar(id: String, size: Dp = 44.dp, modifier: Modifier = Modifier) {
     val who = Store.identity(id)
     val res = who.avatar
-    if (res != null) {
+    val photo = who.photo?.let { Photos.load(it) }
+    if (photo != null) {
+        Image(photo.asImageBitmap(), who.name, modifier.size(size).clip(CircleShape), contentScale = ContentScale.Crop)
+    } else if (res != null) {
         Image(painterResource(res), who.name, modifier.size(size).clip(CircleShape).background(Color.White), contentScale = ContentScale.Crop)
     } else {
         Letter(who.name, size, modifier)
@@ -46,7 +51,7 @@ fun Avatar(id: String, size: Dp = 44.dp, modifier: Modifier = Modifier) {
 @Composable
 fun Letter(name: String, size: Dp = 44.dp, modifier: Modifier = Modifier) {
     Box(modifier.size(size).clip(CircleShape).background(Teal), contentAlignment = Alignment.Center) {
-        Text(name.take(1).uppercase(), fontWeight = FontWeight.Bold, fontSize = (size.value * 0.36f).sp)
+        Text(name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.36f).sp)
     }
 }
 
@@ -79,7 +84,7 @@ fun TopBar(
 }
 
 @Composable
-fun IconAction(icon: ImageVector, label: String, tint: Color = Color.White, onClick: () -> Unit) {
+fun IconAction(icon: ImageVector, label: String, tint: Color = Fg, onClick: () -> Unit) {
     IconButton(onClick = onClick) { Icon(icon, label, tint = tint) }
 }
 
@@ -91,12 +96,12 @@ fun GradientButton(
     onClick: () -> Unit,
 ) {
     Box(modifier.height(50.dp).clip(CircleShape).background(brush).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
-        Text(text, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        Text(text, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
     }
 }
 
 @Composable
-fun SoftButton(text: String, modifier: Modifier = Modifier.fillMaxWidth(), color: Color = Color.White, onClick: () -> Unit) {
+fun SoftButton(text: String, modifier: Modifier = Modifier.fillMaxWidth(), color: Color = Fg, onClick: () -> Unit) {
     Box(
         modifier.height(50.dp).clip(CircleShape).background(Card2).border(1.dp, Line, CircleShape).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
@@ -124,7 +129,7 @@ fun Field(
         value = value,
         onValueChange = onValue,
         singleLine = true,
-        textStyle = TextStyle(color = Color.White, fontSize = 15.sp),
+        textStyle = TextStyle(color = Fg, fontSize = 15.sp),
         cursorBrush = SolidColor(Mention),
         modifier = modifier,
         decorationBox = { inner ->
@@ -177,7 +182,7 @@ fun Note(text: String, icon: ImageVector = Icons.Outlined.Info) {
     ) {
         Icon(icon, null, tint = Mention, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(10.dp))
-        Text(text, fontSize = 13.sp, color = Color(0xFFD5D0FF), lineHeight = 18.sp)
+        Text(text, fontSize = 13.sp, color = NoteText, lineHeight = 18.sp)
     }
 }
 

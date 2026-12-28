@@ -9,6 +9,7 @@ data class Identity(
     val description: String,
     val avatar: Int?,
     val sessionNo: Int?,
+    val photo: String? = null,
 )
 
 data class Session(val number: Int, val connected: Boolean)
@@ -33,6 +34,9 @@ data class Conversation(
     val time: String,
     val unread: Int = 0,
     val themeId: String = "midnight",
+    val photo: String? = null,
+    val muted: Boolean = false,
+    val mentionsOnly: Boolean = false,
 )
 
 enum class Delivery(val label: String) {

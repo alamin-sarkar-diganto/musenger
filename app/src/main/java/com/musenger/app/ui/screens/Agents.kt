@@ -197,51 +197,29 @@ fun UserProfileScreen() {
 
 @Composable
 fun AvatarPickerScreen(id: String) {
-    var zoom by rememberSaveable { mutableStateOf(0.6f) }
-    var choice by rememberSaveable { mutableStateOf(Store.identity(id).avatar ?: 0) }
-    val tiles = listOf(0xFF1D4ED8, 0xFF0D9488, 0xFFB4490A, 0xFFB4236C, 0xFF344055, 0xFF195CD0, 0xFF047A48, 0xFF6941C6)
+    val who = Store.identity(id)
+    var photo by rememberSaveable { mutableStateOf(who.photo) }
+    var res by rememberSaveable { mutableStateOf(who.avatar ?: 0) }
+    val choosePhoto = rememberPhotoPicker { photo = it }
     Column(Modifier.fillMaxSize()) {
         TopBar("Choose Avatar") { IconAction(Icons.Outlined.Close, "Close") { Nav.back() } }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(Modifier.align(Alignment.CenterHorizontally).size(170.dp).clip(CircleShape).border(2.dp, Purple, CircleShape), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(120.dp).clip(CircleShape).background(Card2), contentAlignment = Alignment.Center) {
-                    if (choice != 0) {
-                        Image(painterResource(choice), "Preview", Modifier.fillMaxSize().scale(0.7f + zoom * 0.5f))
-                    } else {
-                        Letter(Store.identity(id).name, 120.dp)
-                    }
-                }
-                Row(Modifier.matchParentSize(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                    repeat(2) { Box(Modifier.width(1.dp).fillMaxHeight().background(Color.White.copy(alpha = 0.2f))) }
-                }
-                Column(Modifier.matchParentSize(), verticalArrangement = Arrangement.SpaceEvenly) {
-                    repeat(2) { Box(Modifier.height(1.dp).fillMaxWidth().background(Color.White.copy(alpha = 0.2f))) }
+                val path = photo
+                if (path == null && res != 0) {
+                    Image(painterResource(res), "Preview", Modifier.fillMaxSize())
+                } else {
+                    GroupAvatar(who.name, path, 170.dp)
                 }
             }
-            Centered("Drag to reposition · pinch to zoom")
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Zoom", color = Muted, fontSize = 13.sp)
-                Slider(zoom, { zoom = it }, Modifier.weight(1f).padding(start = 10.dp))
-            }
-            Section("From device")
-            tiles.chunked(4).forEach { row ->
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    row.forEach { color ->
-                        Box(
-                            Modifier.weight(1f).aspectRatio(1.4f).clip(RoundedCornerShape(14.dp)).background(Color(color))
-                                .clickable { Nav.snack("Device photos are not accessed yet") },
-                            contentAlignment = Alignment.Center,
-                        ) { Icon(Icons.Outlined.Image, "Photo", tint = Color.White) }
-                    }
-                }
-            }
+            SoftButton("Choose from device") { choosePhoto() }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SoftButton("Remove", Modifier.weight(1f), Bad) { choice = 0 }
-                SoftButton("Use default", Modifier.weight(1f)) { choice = Store.defaultAvatars[id] ?: 0 }
+                SoftButton("Remove", Modifier.weight(1f), Bad) { photo = null; res = 0 }
+                SoftButton("Use default", Modifier.weight(1f)) { photo = null; res = Store.defaultAvatars[id] ?: 0 }
             }
         }
         GradientButton("Confirm avatar", Modifier.padding(12.dp).fillMaxWidth()) {
-            Store.update(Store.identity(id).copy(avatar = choice.takeIf { it != 0 }))
+            Store.update(Store.identity(id).copy(avatar = res.takeIf { it != 0 }, photo = photo))
             Nav.back()
         }
     }
@@ -278,5 +256,5 @@ fun ReconnectChip(agentId: String) {
         Modifier.clip(CircleShape).background(Accent).clickable {
             Nav.go(Screen.SessionLogin(agentId))
         }.padding(horizontal = 12.dp, vertical = 6.dp),
-    ) { Text("Login", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+    ) { Text("Login", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold) }
 }

@@ -1,33 +1,56 @@
 package com.musenger.app.ui.theme
 
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import com.musenger.app.data.AppPrefs
 
-val Bg = Color(0xFF05080F)
-val Surface1 = Color(0xFF0B101C)
-val Card1 = Color(0xFF121A2A)
-val Card2 = Color(0xFF17213A)
-val Line = Color(0xFF1E2A3D)
-val Muted = Color(0xFF8A9BB5)
-val Mention = Color(0xFF9D8CFF)
-val Purple = Color(0xFF7B61FF)
+private var systemDark by mutableStateOf(true)
+val isLight: Boolean get() = AppPrefs.theme == 1 || (AppPrefs.theme == 2 && !systemDark)
+
+private fun pick(dark: Long, light: Long) = Color(if (isLight) light else dark)
+
+/** Selectable accents: main color and its brighter highlight. */
+val Accents = listOf(
+    Color(0xFF7B61FF) to Color(0xFF9D8CFF),
+    Color(0xFF12A594) to Color(0xFF35D9C6),
+    Color(0xFFB4490A) to Color(0xFFF08A4B),
+    Color(0xFFB4236C) to Color(0xFFF06BAA),
+    Color(0xFF475569) to Color(0xFF94A3B8),
+)
+private val accentPair get() = Accents.getOrElse(AppPrefs.accent) { Accents[0] }
+
+val Fg: Color get() = pick(0xFFFFFFFF, 0xFF0F172A)
+val Bg: Color get() = pick(0xFF05080F, 0xFFF4F6FB)
+val Surface1: Color get() = pick(0xFF0B101C, 0xFFFFFFFF)
+val Card1: Color get() = pick(0xFF121A2A, 0xFFEEF1F8)
+val Card2: Color get() = pick(0xFF17213A, 0xFFE2E7F3)
+val Line: Color get() = pick(0xFF1E2A3D, 0xFFCFD6E6)
+val Muted: Color get() = pick(0xFF8A9BB5, 0xFF52617A)
+val Purple: Color get() = accentPair.first
+val Mention: Color get() = if (isLight) accentPair.first else accentPair.second
 val Blue = Color(0xFF2E9BFF)
-val Good = Color(0xFF3DDC84)
-val Warn = Color(0xFFF5B041)
-val Bad = Color(0xFFFF6B6B)
-val NoteBg = Color(0xFF1A1A3A)
+val Good: Color get() = pick(0xFF3DDC84, 0xFF0F7A43)
+val Warn: Color get() = pick(0xFFF5B041, 0xFF9A6200)
+val Bad: Color get() = pick(0xFFFF6B6B, 0xFFC22D2D)
+val NoteBg: Color get() = pick(0xFF1A1A3A, 0xFFECE9FF)
+val NoteText: Color get() = pick(0xFFD5D0FF, 0xFF312A6B)
 val Teal = Color(0xFF0B6E8F)
-val Accent = Brush.linearGradient(listOf(Purple, Blue), start = Offset.Zero, end = Offset.Infinite)
+val Accent: Brush get() = Brush.linearGradient(listOf(Purple, Blue), start = Offset.Zero, end = Offset.Infinite)
 
 @Composable
 fun MusengerTheme(content: @Composable () -> Unit) {
+    val dark = isSystemInDarkTheme()
+    SideEffect { systemDark = dark }
+    val base = if (isLight) lightColorScheme() else darkColorScheme()
     MaterialTheme(
-        colorScheme = darkColorScheme(
+        colorScheme = base.copy(
             primary = Purple, secondary = Blue, background = Bg, surface = Surface1,
-            onPrimary = Color.White, onBackground = Color.White, onSurface = Color.White,
+            onPrimary = Color.White, onBackground = Fg, onSurface = Fg,
             surfaceVariant = Card1, onSurfaceVariant = Muted, outline = Line,
         ),
         content = content,
@@ -35,18 +58,21 @@ fun MusengerTheme(content: @Composable () -> Unit) {
 }
 
 /** Per-group theme: background gradient, own-bubble gradient, accent, incoming bubble. */
-data class GroupTheme(
+class GroupTheme(
     val id: String, val name: String,
-    val bgTop: Color, val bgBottom: Color,
+    private val bgTop: Color, private val bgBottom: Color,
     val ownA: Color, val ownB: Color,
-    val accent: Color, val incoming: Color,
+    private val tint: Color, private val bubble: Color,
 ) {
-    val background: Brush get() = Brush.verticalGradient(listOf(bgTop, bgBottom))
+    private fun soften(c: Color, amount: Float) = if (isLight) lerp(c, Color.White, amount) else c
+    val accent: Color get() = if (isLight) lerp(tint, Color.Black, 0.4f) else tint
+    val incoming: Color get() = soften(bubble, 0.86f)
+    val background: Brush get() = Brush.verticalGradient(listOf(soften(bgTop, 0.95f), soften(bgBottom, 0.9f)))
     val ownBubble: Brush get() = Brush.linearGradient(listOf(ownA, ownB), start = Offset.Zero, end = Offset.Infinite)
 }
 
-val GroupThemes = listOf(
-    GroupTheme("midnight", "Midnight", Color(0xFF05080F), Color(0xFF0B101C), Purple, Blue, Mention, Card2),
+val GroupThemes: List<GroupTheme> get() = listOf(
+    GroupTheme("midnight", "Midnight", Color(0xFF05080F), Color(0xFF0B101C), Purple, Blue, accentPair.second, Color(0xFF17213A)),
     GroupTheme("ocean", "Ocean", Color(0xFF03141F), Color(0xFF06283D), Color(0xFF0E7C86), Color(0xFF2E9BFF), Color(0xFF5FD4E8), Color(0xFF0D2B3D)),
     GroupTheme("forest", "Forest", Color(0xFF07150D), Color(0xFF0E2A18), Color(0xFF1F8A4C), Color(0xFF57C785), Color(0xFF8FE3B0), Color(0xFF16301F)),
     GroupTheme("sunset", "Sunset", Color(0xFF1D0B12), Color(0xFF33131C), Color(0xFFE05252), Color(0xFFF59E42), Color(0xFFFFB37A), Color(0xFF38202A)),
