@@ -268,7 +268,10 @@ fun GroupPickerScreen(agentId: String) {
             TextButton({
                 wide = !wide
                 webView?.let {
-                    it.settings.useWideViewPort = wide
+                    // Mobile: respect the page's device-width viewport meta so
+                    // muse.ai renders its mobile shell (hamburger + bottom
+                    // nav). Wide: same viewport, zoomed out to overview.
+                    it.settings.useWideViewPort = true
                     it.settings.loadWithOverviewMode = wide
                     it.reload()
                 }
@@ -291,12 +294,40 @@ fun GroupPickerScreen(agentId: String) {
                 WebView(ctx).also { wv ->
                     SessionProfile.apply(wv, agentId, context)
                     wv.setBackgroundColor(Color.WHITE)
+                    // Mobile shell fix (v0.3.2): with useWideViewPort=false the
+                    // page lays out at device-pixel width (~720) and muse.ai
+                    // skips its mobile breakpoint — no hamburger, no bottom
+                    // nav, chat list unreachable. Chrome-mobile behaviour is:
+                    // honour the device-width viewport meta (CSS width ~360),
+                    // no overview zoom-out, default initial scale, 100% text.
+                    wv.setInitialScale(0)
                     wv.settings.apply {
-                        useWideViewPort = false
+                        useWideViewPort = true
                         loadWithOverviewMode = false
+                        textZoom = 100
+                        // Keep the Mobile token so the server picks the
+                        // mobile shell, not a desktop/embedded one.
+                        val ua = userAgentString.orEmpty()
+                        if (!ua.contains("Mobile")) {
+                            userAgentString = ua.replace("Safari/", "Mobile Safari/")
+                        }
                         setSupportZoom(true)
                         builtInZoomControls = true
                         displayZoomControls = false
+                    }
+                    // Drop X-Requested-With (app package id): servers use it
+                    // to detect in-app WebViews and may serve a stripped
+                    // embedded shell without navigation.
+                    runCatching {
+                        if (androidx.webkit.WebViewFeature.isFeatureSupported(
+                                androidx.webkit.WebViewFeature.REQUESTED_WITH_HEADER_MODE
+                            )
+                        ) {
+                            androidx.webkit.WebSettingsCompat.setRequestedWithHeaderMode(
+                                wv.settings,
+                                androidx.webkit.WebSettingsCompat.REQUESTED_WITH_HEADER_NO_HEADER,
+                            )
+                        }
                     }
                     wv.webViewClient = object : WebViewClient() {
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
@@ -304,7 +335,21 @@ fun GroupPickerScreen(agentId: String) {
                         }
                         override fun onPageFinished(view: WebView?, url: String?) {
                             loading = false
-                            if (view != null) SessionProfile.flush(view)
+                            if (view != null) {
+                                SessionProfile.flush(view)
+                                // If the page ships no/odd viewport meta, force
+                                // device-width so mobile media queries (hamburger
+                                // + bottom nav) apply, then nudge a resize.
+                                if (!wide) view.evaluateJavascript(
+                                    "(function(){var m=document.querySelector('meta[name=viewport]');" +
+                                        "if(!m){m=document.createElement('meta');m.name='viewport';" +
+                                        "(document.head||document.documentElement).appendChild(m);}" +
+                                        "var want='width=device-width, initial-scale=1, viewport-fit=cover';" +
+                                        "if(m.content!==want){m.content=want;" +
+                                        "window.dispatchEvent(new Event('resize'));}})()",
+                                    null,
+                                )
+                            }
                         }
                         override fun onReceivedError(view: WebView, request: WebResourceRequest, err: WebResourceError) {
                             if (request.isForMainFrame) {
