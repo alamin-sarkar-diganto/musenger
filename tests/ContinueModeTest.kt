@@ -12,10 +12,14 @@ fun main() {
     for (s in listOf("hi", "cholo amra bazar e jai ekhon", "offtopic kotha bolo", ""))
         check("none: $s", e.flowCommand(s) == ConversationEngine.FlowCommand.NONE)
     val now = System.currentTimeMillis()
-    // Normal cap blocks deep chain; continue mode allows it.
-    check("normal cap", e.gate(7, 12, 4, 0, now, now, false) == ConversationEngine.Decision.IGNORE)
-    check("continue allows", e.gate(7, 12, 4, 0, now, now, false, true) == ConversationEngine.Decision.RESPOND)
-    check("continue safety cap", e.gate(201, 0, 0, 0, now, now, false, true) == ConversationEngine.Decision.IGNORE)
+    // Full freedom (v0.3.9): no cap/cooldown/TTL ever blocks, cholo or not.
+    check("deep chain allowed", e.gate(100000, 100000, 100000, now, now, now - 86_400_000, false) == ConversationEngine.Decision.RESPOND)
+    check("cooldown no drop", e.gate(1, 0, 0, now, now + 1, now, false) == ConversationEngine.Decision.RESPOND)
+    check("dedupe still blocks", e.gate(1, 0, 0, 0, now, now, true) == ConversationEngine.Decision.IGNORE)
+    check("ignore kept", e.isIgnoreReply("IGNORE") && e.isIgnoreReply(" ignore. "))
+    check("delivery keeps chat going", e.deliveryText("Rem", "hi", false).contains("keep the chat going"))
+    check("new prompt stripped", e.cleanCapture("[Rem] hi (reply max 30 words, keep the chat going; IGNORE only if duplicate)", "[Rem] hi (reply max 30 words, keep the chat going; IGNORE only if duplicate)", "Mikasa") == "")
+    check("old prompt still junk", e.hasPromptText("[Rem] hi (reply max 30 words, or IGNORE)"))
     println("ContinueModeTest $n checks, $fail fail")
     if (fail > 0) kotlin.system.exitProcess(1)
 }

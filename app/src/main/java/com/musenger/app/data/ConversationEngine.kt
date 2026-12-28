@@ -24,19 +24,11 @@ object ConversationEngine {
     enum class Origin { USER, AGENT, SYSTEM }
     enum class Decision { RESPOND, IGNORE, WAIT }
 
-    // Loop prevention / resource control (hard caps, never unlimited).
-    const val MAX_DEPTH = 6               // agent->agent chain length per cycle
-    const val MAX_AUTO_PER_CYCLE = 12     // automatic deliveries per user cycle
-    const val MAX_PER_AGENT_PER_CYCLE = 4 // automatic deliveries to one agent
-    const val COOLDOWN_MS = 4_000L        // min gap between auto deliveries to one agent
-    const val TTL_MS = 10 * 60_000L       // stale auto events are dropped
-
-    // Continue mode (v0.3.8): user says "cholo" -> agent chat keeps going with
-    // a much higher safety cap; "off" halts forwarding. Cap hit is resumable:
-    // saying "cholo" again restarts the cycle from the last agent message.
-    const val MAX_DEPTH_CONTINUE = 200
-    const val MAX_AUTO_PER_CYCLE_CONTINUE = 600
-    const val MAX_PER_AGENT_PER_CYCLE_CONTINUE = 200
+    // Full freedom loop (v0.3.9): no depth / per-cycle / per-agent cap, no
+    // cooldown drop, no TTL drop. Agents keep chatting each other until the
+    // user says "off" (Store.halt). The only local blocks left are dedupe
+    // (same message -> same agent once) and the agent's own IGNORE/WAIT.
+    // "cholo" clears a stopped state and resumes from the last agent message.
 
     enum class FlowCommand { CONTINUE, STOP, NONE }
     private val continueWords = setOf("cholo","choluk","cholte","chalao","continue","resume")
@@ -94,8 +86,11 @@ object ConversationEngine {
 
     /**
      * Local gate before an automatic (agent-triggered) delivery is queued.
-     * The final RESPOND/IGNORE choice is the agent's own, made in its session;
-     * this gate only enforces loop/resource limits.
+     * Full freedom: depth/cycle/cooldown/TTL never block. Only an exact
+     * duplicate delivery (same message to same agent) is dropped. The
+     * RESPOND/IGNORE choice stays the agent's own, made in its session;
+     * stopping the loop is the user's "off", enforced in Store.route/halt.
+     * Parameters kept for call-site compatibility; counts are ignored.
      */
     fun gate(
         depth: Int,
@@ -106,15 +101,7 @@ object ConversationEngine {
         createdAtMs: Long,
         alreadyQueuedOrDone: Boolean,
         continueMode: Boolean = false,
-    ): Decision = when {
-        alreadyQueuedOrDone -> Decision.IGNORE          // dedupe
-        depth > (if (continueMode) MAX_DEPTH_CONTINUE else MAX_DEPTH) -> Decision.IGNORE
-        autoInCycle >= (if (continueMode) MAX_AUTO_PER_CYCLE_CONTINUE else MAX_AUTO_PER_CYCLE) -> Decision.IGNORE
-        autoForAgentInCycle >= (if (continueMode) MAX_PER_AGENT_PER_CYCLE_CONTINUE else MAX_PER_AGENT_PER_CYCLE) -> Decision.IGNORE
-        nowMs - createdAtMs > TTL_MS -> Decision.IGNORE // stale event
-        lastAutoAtMs > 0 && nowMs - lastAutoAtMs < COOLDOWN_MS -> Decision.WAIT
-        else -> Decision.RESPOND
-    }
+    ): Decision = if (alreadyQueuedOrDone) Decision.IGNORE else Decision.RESPOND
 
     /** IGNORE alone, any case, with any punctuation, symbols or emoji around it. */
     private val ignoreOnly = Regex("""^[\s\p{P}\p{S}\p{M}\p{Cf}]*ignore[\s\p{P}\p{S}\p{M}\p{Cf}]*$""", RegexOption.IGNORE_CASE)
@@ -132,8 +119,8 @@ object ConversationEngine {
         """\[Musenger group][\s\S]*?(?:sudhu\s+IGNORE\s+lekho,\s*ar\s+kichu\s+na\.|no\s+recap/quote/label\)\.(?!\s*Relevant\s+na))""",
         RegexOption.IGNORE_CASE,
     )
-    private val shortPrompt = Regex("""\[[^\]\n]{1,40}][^\n]*?\(reply max 30 words(?:, or IGNORE)?\)""", RegexOption.IGNORE_CASE)
-    private val strayInstruction = Regex("""\(reply max 30 words(?:, or IGNORE)?\)""", RegexOption.IGNORE_CASE)
+    private val shortPrompt = Regex("""\[[^\]\n]{1,40}][^\n]*?\(reply max 30 words[^)]*\)""", RegexOption.IGNORE_CASE)
+    private val strayInstruction = Regex("""\(reply max 30 words[^)]*\)""", RegexOption.IGNORE_CASE)
 
     /** True for text that carries any part of a forwarded prompt. */
     fun hasPromptText(text: String): Boolean =
@@ -181,7 +168,8 @@ object ConversationEngine {
      * User messages are delivered verbatim (existing behaviour).
      */
     fun deliveryText(senderName: String, plainText: String, mentionedRecipient: Boolean): String {
-        val ask = if (mentionedRecipient) "(reply max 30 words)" else "(reply max 30 words, or IGNORE)"
+        val ask = if (mentionedRecipient) "(reply max 30 words, keep the chat going)"
+            else "(reply max 30 words, keep the chat going; IGNORE only if duplicate)"
         return "[$senderName] ${plainText.trim().replace(Regex("\\s*\\n\\s*"), " ")} $ask"
     }
 }

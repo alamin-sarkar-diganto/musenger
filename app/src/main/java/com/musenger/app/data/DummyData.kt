@@ -173,8 +173,8 @@ object Store {
     fun handleOf(id: String) = if (id == EVERYONE) EVERYONE else identity(id).handle
     fun plain(text: String) = encodedRegex.replace(text) { "@" + handleOf(it.groupValues[1]) }
 
-    // Continue mode per conversation (v0.3.8): "cholo" keeps agent chat
-    // going (high safety cap, resumable), "off" halts agent forwarding.
+    // Full freedom loop (v0.3.9): agents chat each other with no cap by
+    // default. "off" is the only stop; "cholo" clears it and resumes.
     val continueConvs = mutableStateListOf<String>()
     val stoppedConvs = mutableStateListOf<String>()
 
@@ -191,7 +191,7 @@ object Store {
             ConversationEngine.FlowCommand.CONTINUE -> {
                 stoppedConvs.remove(conversationId)
                 if (conversationId !in continueConvs) continueConvs.add(conversationId)
-                // Resume a chain that stopped at the cap: re-route the last
+                // Resume a stopped/dead chain: re-route the last
                 // agent message as a fresh cycle. If none, "cholo" itself is
                 // delivered so agents pick the conversation up.
                 if (!resumeLast(conversationId, id)) route(m)
@@ -220,7 +220,6 @@ object Store {
         val fresh = messages[i].copy(depth = 0, cycleId = cycleId, createdAtMs = System.currentTimeMillis())
         messages[i] = fresh
         executions.removeAll { it.messageId == fresh.id && it.state.startsWith("IGNORED:") }
-        lastAutoAt.clear() // user explicitly resumed; cooldown must not block it
         route(fresh)
         return true
     }
@@ -229,12 +228,10 @@ object Store {
      * Conversation event dispatcher. User messages keep the exact old
      * behaviour (mention = only those agents, no mention = broadcast).
      * Agent messages are events too: they are delivered to the OTHER member
-     * agents of a group (never the sender, never in a DM), gated by
-     * ConversationEngine loop/dedupe/cooldown limits. Each recipient agent
+     * agents of a group (never the sender, never in a DM), with no cap:
+     * only dedupe and the user's "off" stop forwarding. Each recipient agent
      * then decides RESPOND/IGNORE itself in its own session.
      */
-    private val lastAutoAt = mutableMapOf<String, Long>()
-
     /** IGNORE bubbles and prompt echoes (including ones saved by older versions) are never shown or forwarded. */
     fun isJunk(m: Message): Boolean = m.senderId != ME &&
         (ConversationEngine.isIgnoreReply(m.text) || ConversationEngine.hasPromptText(m.text))
@@ -253,29 +250,11 @@ object Store {
         val targets = ConversationEngine.targets(
             message.senderId, memberAgents, ids - EVERYONE, EVERYONE in ids, repliedTo,
         )
-        val nowMs = System.currentTimeMillis()
         targets.forEach { agentId ->
             if (executions.any { it.messageId == message.id && it.agentId == agentId }) return@forEach
-            if (origin == ConversationEngine.Origin.AGENT) {
-                val cycleMsgs = messages.filter { it.cycleId == message.cycleId && message.cycleId != 0 }
-                val autoExecs = executions.filter { e -> cycleMsgs.any { it.id == e.messageId && it.origin == "AGENT" } }
-                val decision = ConversationEngine.gate(
-                    depth = message.depth,
-                    autoInCycle = autoExecs.size,
-                    autoForAgentInCycle = autoExecs.count { it.agentId == agentId },
-                    lastAutoAtMs = lastAutoAt[agentId] ?: 0L,
-                    nowMs = nowMs,
-                    createdAtMs = if (message.createdAtMs > 0) message.createdAtMs else nowMs,
-                    alreadyQueuedOrDone = false,
-                    continueMode = message.conversationId in continueConvs,
-                )
-                if (decision != ConversationEngine.Decision.RESPOND) {
-                    executions.add(Execution(nextId++, message.id, agentId,
-                        if (decision == ConversationEngine.Decision.WAIT) "IGNORED:cooldown" else "IGNORED:loop-limit"))
-                    return@forEach
-                }
-                lastAutoAt[agentId] = nowMs
-            }
+            // Full freedom: no depth/cycle/per-agent cap, no cooldown, no TTL.
+            // Dedupe above (same message -> same agent) and "off" are the
+            // only stops; IGNORE/WAIT remain the recipient agent's choice.
             executions.add(Execution(nextId++, message.id, agentId, "QUEUED"))
         }
         // User tapping Send (or an agent reply landing) is the trigger; route
@@ -301,16 +280,14 @@ object Store {
         if (body.isEmpty() || ConversationEngine.isIgnoreReply(body) || ConversationEngine.hasPromptText(body)) return false
         if (conversation(conversationId) == null) return false
         val parent = message(replyToMsgId)
-        // Repeats: same words twice in one cycle, or again soon in agent-to-agent chatter.
+        // Dedupe only an exact duplicate capture: same agent, same parent
+        // message, same words. Natural repeats later in a long loop are
+        // real chat and must not kill the chain (v0.3.9).
         val encoded = encode(body)
-        val last = messages.lastOrNull { it.senderId == agentId && it.conversationId == conversationId }
         if (messages.any {
                 it.senderId == agentId && it.conversationId == conversationId &&
-                    (it.replyTo == replyToMsgId || (parent != null && it.cycleId == parent.cycleId && parent.cycleId != 0)) &&
-                    ConversationEngine.sameReply(it.text, encoded)
-            } || (parent?.origin == "AGENT" && last != null &&
-                System.currentTimeMillis() - last.createdAtMs < ConversationEngine.TTL_MS &&
-                ConversationEngine.sameReply(last.text, encoded))
+                    it.replyTo == replyToMsgId && ConversationEngine.sameReply(it.text, encoded)
+            }
         ) return false
         val m = Message(nextId++, conversationId, agentId, encode(body), now(), replyToMsgId,
             origin = "AGENT", depth = (parent?.depth ?: 0) + 1,
@@ -344,7 +321,7 @@ object Store {
     }
 
     fun mark(messageId: Int, known: List<Execution>? = null): SendMark {
-        // Loop-limit / cooldown rows were never sent, so they don't count either way.
+        // Ignored rows (stopped/duplicate/agent decision) were never sent.
         val execs = (known ?: executions.filter { it.messageId == messageId })
             .filter { !it.state.startsWith("IGNORED:") }
         val seen = execs.filter { it.delivered }.map { it.agentId }
