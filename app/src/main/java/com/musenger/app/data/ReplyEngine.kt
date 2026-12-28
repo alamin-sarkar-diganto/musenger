@@ -104,20 +104,35 @@ object ReplyEngine {
      * search fails there; a visible tap is the reliable one-time formation.
      * Stored like a manual URL: priority path, never auto-forgotten.
      */
-    fun captureGroupUrl(agentId: String, raw: String?): String {
+    sealed class Capture {
+        data class Saved(val message: String) : Capture()
+        data class Rejected(val message: String) : Capture()
+        /** Right kind of URL, but the page title is not "group": the user must confirm. */
+        data class NeedsConfirm(val title: String) : Capture()
+    }
+    fun captureGroupUrl(agentId: String, raw: String?, title: String, confirmed: Boolean = false): Capture {
         val url = cleanUrl(raw.orEmpty())
-        if (!url.startsWith("https://muse.ai") && !url.startsWith("http://muse.ai"))
-            return "Group chat kholo age, tarpor save koro"
-        if (!isConcreteChat(url)) return "Eta chat na (home/list page) — 'group' chat ta khule save koro"
-        if (sameUrl(url, knownMainUrl(agentId))) return "Eta main chat — 'group' side chat ta kholo"
+        if (!isConcreteChat(url)) return Capture.Rejected("Eta side chat na. 'group' chat khulo (URL e /thread/ thakbe)")
+        val named = title.trim().equals("group", true)
+        if (!named) {
+            if (sameUrl(url, knownMainUrl(agentId))) return Capture.Rejected("Eta main chat. 'group' side chat kholo")
+            if (!confirmed) return Capture.NeedsConfirm(title)
+        } else if (sameUrl(url, knownMainUrl(agentId))) {
+            groupPrefs()?.edit()?.remove(groupKey(agentId) + "_main")?.apply()
+        }
         groupPrefs()?.edit()?.putString(groupKey(agentId) + "_manual", url)?.apply()
         saveGroupUrl(agentId, url); markGroupNamed(agentId)
-        setGroupStatus(agentId, "group connected: picker diye select kora hoise")
-        return "Group chat connect hoise"
+        setGroupStatus(agentId, if (named) "group connected: title verified" else "group connected: user confirm korse")
+        return Capture.Saved("Group chat connect hoise")
     }
+    fun pageTitle(wv: WebView, cb: (String) -> Unit) = eval(wv, titleJs, cb)
+    fun diagnostics(wv: WebView, cb: (String) -> Unit) = eval(wv, diagJs, cb)
+    /** Full reset of this account's chat selection, including a wrongly recorded main URL. */
     fun clearManualGroupUrl(agentId: String) {
-        groupPrefs()?.edit()?.remove(groupKey(agentId) + "_manual")?.apply()
-        setGroupStatus(agentId, "group: manual URL clear, auto formation try hobe")
+        val key = groupKey(agentId)
+        groupPrefs()?.edit()?.remove(key + "_manual")?.remove(key)?.remove(key + "_named")?.remove(key + "_main")?.apply()
+        webViews[agentId]?.loadUrl(SessionProfile.HOME)
+        setGroupStatus(agentId, "group: selection clear, abar select koro")
     }
     private fun saveGroupUrl(agentId: String, url: String?) {
         if (url.isNullOrBlank() || !isConcreteChat(url)) return
@@ -199,10 +214,9 @@ object ReplyEngine {
         return out.filter { !sameUrl(it, knownMainUrl(agentId)) && !sameUrl(it, savedGroupUrl(agentId)) }
     }
     private fun cleanUrl(url: String) = url.substringBefore('#').substringBefore('?').trimEnd('/')
-    private fun isConcreteChat(url: String): Boolean {
-        val path = cleanUrl(url).removePrefix("https://muse.ai").removePrefix("http://muse.ai")
-        return path.length > 1 && path !in setOf("/chat", "/chats", "/thread", "/threads", "/new", "/thread/new", "/chat/new")
-    }
+    /** Side chats live at /thread/<id>. Home, main, settings and /thread/new are never accepted. */
+    private val threadUrl = Regex("""^https://muse\.ai/thread/(?!new$)[A-Za-z0-9_-]+$""")
+    private fun isConcreteChat(url: String): Boolean = threadUrl.matches(cleanUrl(url))
     private fun sameUrl(a: String?, b: String?) =
         a != null && b != null && cleanUrl(a) == cleanUrl(b)
 
@@ -211,7 +225,7 @@ object ReplyEngine {
         webViews.values.forEach { addToHost(it) }
         // Stagger session loads: four muse.ai pages booting at once froze the UI.
         Store.agents.filter { Store.connected(it.id) }.forEachIndexed { i, a ->
-            main.postDelayed({ prewarm(a.id) }, 1_500L + i * 2_000L)
+            main.postDelayed({ prewarm(a.id) }, 2_000L + i * 4_000L)
         }
         processAll()
     }
@@ -312,18 +326,16 @@ object ReplyEngine {
         wv.onResume()
         val saved = manualGroupUrl(agentId) ?: savedGroupUrl(agentId)
         when {
-            wv.url == null -> {
-                wv.loadUrl(saved ?: SessionProfile.HOME)
-                main.postDelayed({ ensureGroupIdle(agentId, 0) }, 2_500)
+            saved != null -> {
+                if (!sameUrl(wv.url, saved)) wv.loadUrl(saved) // verified again before any send
             }
-            saved != null && !sameUrl(wv.url, saved) -> {
-                wv.loadUrl(saved)
+            wv.url == null -> {
+                wv.loadUrl(SessionProfile.HOME)
                 main.postDelayed({ ensureGroupIdle(agentId, 0) }, 2_500)
             }
             else -> main.postDelayed({ ensureGroupIdle(agentId, 0) }, 600)
         }
     }
-
     /**
      * On login/session: find or create the "group" side chat, then pause idle.
      * Strict: a chat only counts as group when its title is "group", it is the
@@ -450,7 +462,7 @@ object ReplyEngine {
         var any = false
         Store.executions.indices.forEach { i ->
             val e = Store.executions[i]
-            if (e.messageId == messageId && (e.state.startsWith("FAILED") || e.state.startsWith("UNKNOWN"))) {
+            if (e.messageId == messageId && e.state.startsWith("FAILED")) {
                 Store.executions[i] = e.copy(state = "QUEUED")
                 any = true
             }
@@ -504,7 +516,7 @@ object ReplyEngine {
             job.createTries = 0
             job.beforeUrl = ""
 
-            job.web.loadUrl(savedGroupUrl(job.agentId) ?: SessionProfile.HOME)
+            job.web.loadUrl(manualGroupUrl(job.agentId) ?: savedGroupUrl(job.agentId) ?: SessionProfile.HOME)
             later(job, 600) { ensureGroup(job) }
         } else finish(job, "FAILED:$reason (tap kore retry)")
     }
@@ -852,8 +864,8 @@ object ReplyEngine {
             val text = cleanReply(obj?.optString("text").orEmpty())
             val streaming = obj?.optBoolean("stop") ?: false
             val same = if (text.isNotEmpty() && text == last) stable + 1 else 0
-            // ~1s unchanged; ~12s if a "stop" button never goes away.
-            val done = (same >= 2 && !streaming) || same >= 24
+            // ~2.5s unchanged; ~45s if a "stop" button never goes away.
+            val done = (same >= 3 && !streaming) || same >= 50
             when {
                 done -> {
                     if (job.verifiedGroup) saveGroupUrl(job.agentId, job.web.url)
@@ -865,20 +877,9 @@ object ReplyEngine {
                     }
                     Store.addAgentReply(job.agentId, job.conversationId, job.messageId, text)
                     finish(job, "REPLIED")
-                    if (!groupRenamed(job.agentId)) {
-                        main.postDelayed({
-                            if (job.agentId !in jobs) {
-                                job.web.onResume()
-                                if (ensuringGroup.add(job.agentId)) renameGroupIdle(job.agentId, 0)
-                            }
-                        }, 800)
-                    }
                 }
                 SystemClock.elapsedRealtime() - since >= REPLY_TIMEOUT_MS -> {
-                    if (text.isNotEmpty()) {
-                        Store.addAgentReply(job.agentId, job.conversationId, job.messageId, text)
-                        finish(job, "UNKNOWN:reply adha hote pare")
-                    } else finish(job, "UNKNOWN:3 min e reply ashe nai")
+                    finish(job, if (text.isNotEmpty()) "UNKNOWN:reply shesh hoy nai, muse.ai te check koro" else "UNKNOWN:3 min e reply ashe nai")
                 }
                 else -> later(job, POLL_MS) { pollReply(job, since, text, same) }
             }
@@ -907,8 +908,10 @@ object ReplyEngine {
           return els[0]||null;
         }
         function norm(s){return (s||'').replace(/\s+/g,' ').trim();}
-        function label(e){return ((e.getAttribute('aria-label')||'')+' '+(e.title||'')+' '+(e.getAttribute('data-testid')||'')+' '+norm(e.innerText||e.textContent||'')).toLowerCase();}
+        function label(e){return ((e.getAttribute('aria-label')||'')+' '+(e.title||'')+' '+(e.getAttribute('data-testid')||'')+' '+norm(e.textContent||'').slice(0,80)).toLowerCase();}
         function isGroupEl(e){
+          var hint=(e.textContent||'')+' '+(e.getAttribute('aria-label')||'')+' '+(e.title||'');
+          if(!/group/i.test(hint)) return false;
           var raw=(e.innerText||e.textContent||'');
           var first=norm(raw.split('\n').filter(function(l){return norm(l);})[0]||'').toLowerCase();
           var t=norm(raw).toLowerCase();
@@ -951,26 +954,29 @@ object ReplyEngine {
         function stripLabels(t){
           var lines=(t||'').split('\n').map(function(l){return l.trim();});
           while(lines.length&&/^(assistant message|user message|assistant|user|you|rem|mikasa|yor|anya)$/i.test(lines[0])) lines.shift();
-          return lines.join('\n').trim();
+          return lines.join('\n').replace(/^(assistant|user) message\s*/i,'').trim();
         }
         function msgNodes(){
           var els=[].slice.call(document.querySelectorAll(
             '[data-testid*="message"],[data-role],[class*="message"],[role="article"],article'));
-          els=els.filter(function(e){
+          // Newest candidates only: scanning the whole history every poll caused jank.
+          els=els.slice(-120).filter(function(e){
             var t=norm(e.textContent||'');
-            return shown(e)&&t.length>0&&t.length<6000;
+            return t.length>0&&t.length<6000&&shown(e);
           });
-          // Keep outermost node per message: drop nodes contained in another kept node.
+          // Keep outermost node per message: drop nodes with a kept ancestor.
+          var kept=new Set(els);
           return els.filter(function(e){
-            return !els.some(function(o){return o!==e&&o.contains(e);});
+            for(var p=e.parentElement;p;p=p.parentElement){ if(kept.has(p)) return false; }
+            return true;
           });
         }
         function nodeRole(e){
           var s=((e.getAttribute('aria-label')||'')+' '+(e.getAttribute('data-testid')||'')+' '+
                  (e.getAttribute('data-role')||'')+' '+(e.className||'')).toLowerCase();
           var first=norm((e.textContent||'').split('\n')[0]||'').toLowerCase();
-          if(/assistant/.test(s)||first==='assistant message'||first==='assistant') return 'assistant';
-          if(/\buser\b|human/.test(s)||first==='user message'||first==='user'||first==='you') return 'user';
+          if(/assistant/.test(s)||/^assistant message/.test(first)||first==='assistant') return 'assistant';
+          if(/\buser\b|human/.test(s)||/^user message/.test(first)||first==='user'||first==='you') return 'user';
           return '';
         }
         function nodeText(e){return stripLabels((e.textContent||'').slice(0,3000));}
@@ -1187,7 +1193,7 @@ object ReplyEngine {
           if(!send&&!$allowEnter) return 'wait';
           var nodes=msgNodes();
           var seen=Object.create(null);
-          nodes.forEach(function(n){seen[hash(nodeRole(n)+'|'+nodeText(n))]=1;});
+          nodes.forEach(function(n){var k=hash(nodeRole(n)+'|'+nodeText(n));seen[k]=(seen[k]||0)+1;});
           window.__musengerSnap={count:nodes.length,seen:seen};
           if(send){ send.click(); return 'clicked'; }
           ['keydown','keyup'].forEach(function(t){
@@ -1209,8 +1215,7 @@ object ReplyEngine {
      * Only the NEW assistant reply after our sent message. Never history:
      * message nodes present in the pre-send snapshot are ignored, nodes before
      * our sent message are ignored, "Assistant message"/"User message" labels
-     * are stripped, and the result is capped. Fallback (no message nodes in
-     * DOM): only lines after the last occurrence of the sent text.
+     * are stripped, and the result is capped. No message nodes = no reply.
      */
     private fun replyJs(sent: String) = """
         (function(){
@@ -1226,35 +1231,71 @@ object ReplyEngine {
           });
           var nodes=msgNodes();
           var text='';
-          if(nodes.length){
-            var sentIdx=-1;
-            nodes.forEach(function(n,i){
-              if(norm(nodeText(n)).indexOf(sentNorm.slice(0,40))>=0) sentIdx=i;
-            });
-            var fresh=nodes.filter(function(n,i){
-              if(sentIdx>=0&&i<=sentIdx) return false;
-              if(sentIdx<0&&snap.seen[hash(nodeRole(n)+'|'+nodeText(n))]) return false;
-              return nodeRole(n)!=='user';
-            });
-            var assistants=fresh.filter(function(n){return nodeRole(n)==='assistant';});
-            var pick=(assistants.length?assistants:fresh).slice(-1)[0];
-            if(pick) text=nodeText(pick);
-          }
-          if(!text){
-            var lines=(document.body?document.body.textContent||'':'').split('\n')
-              .map(function(l){return norm(l);});
-            var at=-1;
-            lines.forEach(function(l,i){if(l&&sentNorm&&l.indexOf(sentNorm.slice(0,40))>=0) at=i;});
-            if(at>=0){
-              var ui=/^(send|attach|new chat|search|settings|home|menu|thinking|working|loading|stop|cancel|retry|copy|share|like|dislike|assistant message|user message|assistant|user|you|just now|now)[.…]*$/i;
-              var time=/^\d{1,2}:\d{2}( ?[ap]m)?$/i;
-              text=lines.slice(at+1).filter(function(l){
-                return l&&!ui.test(l)&&!time.test(l)&&l!==sentNorm;
-              }).join('\n');
-            }
-          }
+          // A node is new only if it occurs more often than in the pre-send snapshot.
+          var count=Object.create(null);
+          var isNew=nodes.map(function(n){
+            var k=hash(nodeRole(n)+'|'+nodeText(n));
+            count[k]=(count[k]||0)+1;
+            return count[k]>(snap.seen[k]||0);
+          });
+          var sentIdx=-1;
+          nodes.forEach(function(n,i){
+            if(isNew[i]&&norm(nodeText(n)).indexOf(sentNorm.slice(0,40))>=0) sentIdx=i;
+          });
+          var fresh=nodes.filter(function(n,i){return isNew[i]&&i>sentIdx&&nodeRole(n)!=='user';});
+          var assistants=fresh.filter(function(n){return nodeRole(n)==='assistant';});
+          // If this page marks assistant messages at all, accept nothing else (task/thinking cards).
+          var marked=nodes.some(function(n){return nodeRole(n)==='assistant';});
+          var pick=(marked?assistants:fresh).slice(-1)[0];
+          if(pick) text=nodeText(pick);
+          // No body-text fallback: an unknown page gives UNKNOWN, never a history dump.
           text=stripLabels(text).slice(0,2000);
           return JSON.stringify({stop:stop,text:text,url:location.href,title:title});
+        })()
+    """.trimIndent()
+
+    private val titleJs = """
+        (function(){
+          $findJs
+          var h=document.querySelector('h1,[data-testid*="title"],[class*="chat-title"],[class*="conversation-title"]');
+          var t=h?norm(h.textContent||''):'';
+          if(!t) t=norm((document.title||'').replace(/\s*[-|].*$/,''));
+          return t.slice(0,60);
+        })()
+    """.trimIndent()
+
+    /** Page structure for debugging. Message bodies are reported as lengths only. */
+    private val diagJs = """
+        (function(){
+          $findJs
+          function attrs(e){
+            var o={tag:e.tagName.toLowerCase()};
+            [].slice.call(e.attributes).forEach(function(a){
+              if(/^(role|class|type|data-testid|data-role|data-message-author-role|aria-label|placeholder)$/.test(a.name)) o[a.name]=(a.value||'').slice(0,60);
+            });
+            var r=e.getBoundingClientRect();
+            o.box=[Math.round(r.left),Math.round(r.top),Math.round(r.width),Math.round(r.height)];
+            o.len=(e.textContent||'').length;
+            return o;
+          }
+          function all(q){return [].slice.call(document.querySelectorAll(q));}
+          var scroller=all('div,main,section,ul,ol').filter(function(e){return e.scrollHeight>e.clientHeight+100&&e.clientHeight>200;})
+            .sort(function(a,b){return b.scrollHeight-a.scrollHeight;})[0];
+          var list=scroller;
+          while(list&&list.children.length<3&&list.firstElementChild) list=list.firstElementChild;
+          var c=composer();
+          return JSON.stringify({
+            path:location.pathname, docTitle:document.title, viewport:[innerWidth,innerHeight],
+            headings:all('h1,h2,header,[data-testid*="title"],[class*="title"]').slice(0,15).map(function(e){
+              var o=attrs(e); if(o.len<40) o.text=norm(e.textContent); return o;}),
+            buttons:all('button,[role="button"]').slice(0,40).map(attrs),
+            threadLinks:all('a[href*="/thread/"]').slice(0,30).map(function(e){
+              var o=attrs(e); o.href=e.getAttribute('href'); o.text=norm(e.textContent).slice(0,30); return o;}),
+            composer:c?attrs(c):null,
+            scroller:scroller?attrs(scroller):null,
+            rows:list?[].slice.call(list.children).slice(-12).map(function(e){
+              var o=attrs(e); o.inner=[].slice.call(e.querySelectorAll('*')).slice(0,8).map(attrs); return o;}):[]
+          });
         })()
     """.trimIndent()
 }

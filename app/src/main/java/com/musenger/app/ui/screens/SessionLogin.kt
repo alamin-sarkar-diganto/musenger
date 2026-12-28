@@ -1,6 +1,9 @@
 package com.musenger.app.ui.screens
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -14,6 +17,7 @@ import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -216,12 +220,9 @@ fun SessionLoginScreen(agentId: String) {
 }
 
 /**
- * Full-view group-chat picker (v0.2.17, user order: "full view browser
- * dew, ami selection kore nibo"). The agent's Muse session fills the
- * whole screen like a browser. NO auto scan, NO auto-open, NO native
- * list interfering: the user navigates manually (sidebar / chat list),
- * opens their "group" side chat, then taps Save to capture that URL.
- * Save still rejects home/main URLs via ReplyEngine.captureGroupUrl.
+ * Group-chat picker (v0.3.1): the user browses to the existing "group" side chat
+ * and selects it. A slim toolbar sits above the page so it never covers the
+ * composer. A chat whose title is not "group" needs an explicit confirm.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -230,8 +231,9 @@ fun GroupPickerScreen(agentId: String) {
     val context = LocalContext.current
     var webView by remember { mutableStateOf<WebView?>(null) }
     var loading by remember { mutableStateOf(true) }
-    var currentUrl by remember { mutableStateOf("") }
-    var saved by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var wide by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf<Pair<String, String>?>(null) } // url to title
 
     // Hidden engine WebView must not fight the visible one for the session.
     LaunchedEffect(agentId) { ReplyEngine.release(agentId) }
@@ -241,43 +243,82 @@ fun GroupPickerScreen(agentId: String) {
         if (web != null && web.canGoBack()) web.goBack() else Nav.back()
     }
 
-    // v0.2.18: true full screen like Chrome — no header, no URL bar.
-    // WebView fills everything; only a floating Select button overlays.
-    Box(Modifier.fillMaxSize()) {
+    fun handle(result: ReplyEngine.Capture, url: String) {
+        when (result) {
+            is ReplyEngine.Capture.Saved -> {
+                Nav.snack(result.message)
+                Store.markLoggedIn(agentId)
+                ReplyEngine.prewarm(agentId)
+                Nav.back()
+            }
+            is ReplyEngine.Capture.Rejected -> Nav.snack(result.message)
+            is ReplyEngine.Capture.NeedsConfirm -> confirm = url to result.title
+        }
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton({ Nav.back() }) { Text("Close") }
+            TextButton({ webView?.loadUrl(SessionProfile.HOME) }) { Text("Home") }
+            TextButton({ webView?.let { if (it.canGoBack()) it.goBack() } }) { Text("Back") }
+            TextButton({ error = ""; webView?.reload() }) { Text("Reload") }
+            TextButton({
+                wide = !wide
+                webView?.let {
+                    it.settings.useWideViewPort = wide
+                    it.settings.loadWithOverviewMode = wide
+                    it.reload()
+                }
+            }) { Text(if (wide) "Mobile view" else "Wide view") }
+            TextButton({
+                webView?.let { wv ->
+                    ReplyEngine.diagnostics(wv) { report ->
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        clipboard.setPrimaryClip(ClipData.newPlainText("Musenger diagnostics", report))
+                        Nav.snack("Diagnostics copied")
+                    }
+                }
+            }) { Text("Copy diagnostics") }
+        }
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (error.isNotEmpty()) Text(error, Modifier.padding(8.dp), color = MaterialTheme.colorScheme.error)
         AndroidView(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxWidth().weight(1f),
             factory = { ctx ->
                 WebView(ctx).also { wv ->
                     SessionProfile.apply(wv, agentId, context)
                     wv.setBackgroundColor(Color.WHITE)
                     wv.settings.apply {
+                        useWideViewPort = false
+                        loadWithOverviewMode = false
                         setSupportZoom(true)
                         builtInZoomControls = true
                         displayZoomControls = false
                     }
                     wv.webViewClient = object : WebViewClient() {
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                            loading = true; currentUrl = url ?: ""
+                            loading = true; error = ""
                         }
                         override fun onPageFinished(view: WebView?, url: String?) {
-                            loading = false; currentUrl = url ?: view?.url ?: ""
+                            loading = false
                             if (view != null) SessionProfile.flush(view)
                         }
-                        @Deprecated("Deprecated in Java")
-                        override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
-                            if (url.isNullOrBlank()) return false
-                            val scheme = Uri.parse(url).scheme?.lowercase()
-                            if (scheme == "https" || scheme == "http") {
-                                currentUrl = url
-                                return false
+                        override fun onReceivedError(view: WebView, request: WebResourceRequest, err: WebResourceError) {
+                            if (request.isForMainFrame) {
+                                loading = false; error = "Page load hoy nai. Reload chapo."
                             }
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                            }
+                        }
+                        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+                            val scheme = request.url.scheme?.lowercase()
+                            if (scheme == "https" || scheme == "http") return false
+                            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, request.url)) }
                             return true
                         }
                     }
-                    wv.loadUrl(ReplyEngine.manualGroupUrl(agentId) ?: SessionProfile.HOME)
+                    wv.loadUrl(SessionProfile.HOME)
                     webView = wv
                 }
             },
@@ -286,23 +327,28 @@ fun GroupPickerScreen(agentId: String) {
                 wv.stopLoading(); wv.destroy()
             },
         )
-        SoftButton(
-            if (saved) "Selected ✓" else "Select this chat",
-            Modifier.align(Alignment.BottomCenter)
-                .padding(bottom = 28.dp)
-                .widthIn(min = 220.dp),
-        ) {
-                val url = webView?.url ?: currentUrl
-                val result = ReplyEngine.captureGroupUrl(agentId, url)
-                Nav.snack(result)
-                if (result.startsWith("Group chat connect")) {
-                    saved = true
-                    Store.markLoggedIn(agentId)
-                    ReplyEngine.prewarm(agentId)
-                    Nav.back()
+        SoftButton("Select this chat for ${agent.name}", Modifier.fillMaxWidth().padding(8.dp)) {
+            webView?.let { wv ->
+                val url = wv.url.orEmpty()
+                ReplyEngine.pageTitle(wv) { title ->
+                    handle(ReplyEngine.captureGroupUrl(agentId, url, title), url)
                 }
+            }
         }
     }
+
+    confirm?.let { (url, title) ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text("Is this the group chat?") },
+            text = { Text("Detected title: \"${title.ifEmpty { "none" }}\". Confirm only if this is the side chat named group, not the main chat.") },
+            confirmButton = {
+                TextButton({
+                    confirm = null
+                    handle(ReplyEngine.captureGroupUrl(agentId, url, title, confirmed = true), url)
+                }) { Text("Use this chat") }
+            },
+            dismissButton = { TextButton({ confirm = null }) { Text("Cancel") } },
+        )
+    }
 }
-
-

@@ -52,7 +52,7 @@ fun SettingsScreen() {
                 item(Icons.Outlined.Fingerprint, "App Lock", if (AppPrefs.appLock) "On" else "Off") { Nav.go(Screen.Privacy) }
                 item(Icons.Outlined.Storage, "Storage", "History, avatars, cache") { Nav.go(Screen.Storage) }
                 item(Icons.Outlined.Archive, "Backup and Restore", "Export / import") { Nav.go(Screen.Storage) }
-                item(Icons.Outlined.Info, "About Musenger", "Version & licenses") { Nav.info("Musenger", "Version 0.2.6. Manual email-code login per agent, local persistence, mention routing queue.") }
+                item(Icons.Outlined.Info, "About Musenger", "Version & licenses") { Nav.info("Musenger", "Version 0.3.1. Manual email-code login per agent, local persistence, mention routing queue.") }
             }
         }
         BottomNav(Screen.Settings)
