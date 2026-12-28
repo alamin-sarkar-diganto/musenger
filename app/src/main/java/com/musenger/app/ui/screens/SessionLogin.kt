@@ -347,6 +347,14 @@ fun GroupPickerScreen(agentId: String) {
                                         "window.dispatchEvent(new Event('resize'));}})()",
                                     null,
                                 )
+                                // v0.3.3: diagnostics (viewport 360x630) show the
+                                // chat-switcher (hamburger) button exists in DOM at
+                                // 12,12 36x36, but it renders invisible in the
+                                // WebView, so the user cannot tap it to open the
+                                // chat list. NO auto-click: only force the page
+                                // chrome visible/tappable; the user taps the
+                                // hamburger and the "group" row themselves.
+                                view.evaluateJavascript(PICKER_CHROME_JS, null)
                             }
                         }
                         override fun onReceivedError(view: WebView, request: WebResourceRequest, err: WebResourceError) {
@@ -395,3 +403,49 @@ fun GroupPickerScreen(agentId: String) {
         )
     }
 }
+
+/**
+ * Picker-only visibility fix (v0.3.3). Diagnostics proved muse.ai's
+ * chat-switcher trigger is in the DOM (12,12, 36x36, viewport 360) but
+ * invisible in the WebView screenshot. Force it (and Call/Invite) opaque,
+ * high-contrast and tappable. Never clicks anything — manual selection.
+ * A light interval re-applies after SPA re-renders.
+ */
+private const val PICKER_CHROME_JS = """
+(function(){
+  function fix(){
+    var sels=['[data-testid="hatch-chat-switcher-trigger"]',
+              'button[aria-label="Call"]',
+              'button[aria-label="Invite"]'];
+    sels.forEach(function(sel){
+      document.querySelectorAll(sel).forEach(function(el){
+        el.style.setProperty('opacity','1','important');
+        el.style.setProperty('visibility','visible','important');
+        el.style.setProperty('display','flex','important');
+        el.style.setProperty('background','rgba(58,58,64,0.97)','important');
+        el.style.setProperty('color','#ffffff','important');
+        el.style.setProperty('border','2px solid #1677FF','important');
+        el.style.setProperty('border-radius','999px','important');
+        el.style.setProperty('pointer-events','auto','important');
+        el.style.setProperty('position','relative','important');
+        el.style.setProperty('z-index','2147483647','important');
+        el.querySelectorAll('svg,path').forEach(function(n){
+          n.style.setProperty('color','#ffffff','important');
+          n.style.setProperty('stroke','#ffffff','important');
+          n.style.setProperty('opacity','1','important');
+        });
+        var p=el.parentElement;
+        while(p && p!==document.body){
+          p.style.setProperty('opacity','1','important');
+          p.style.setProperty('visibility','visible','important');
+          p=p.parentElement;
+        }
+      });
+    });
+  }
+  fix();
+  if(!window.__musengerChromeFix){
+    window.__musengerChromeFix=setInterval(fix,1200);
+  }
+})()
+"""
