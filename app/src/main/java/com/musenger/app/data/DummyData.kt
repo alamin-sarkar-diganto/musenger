@@ -160,40 +160,84 @@ object Store {
     fun send(conversationId: String, text: String, replyTo: Int? = null) {
         val body = encode(text.trim())
         if (body.isEmpty()) return
-        val m = Message(nextId++, conversationId, ME, body, now(), replyTo)
+        val id = nextId++
+        val m = Message(id, conversationId, ME, body, now(), replyTo,
+            origin = "USER", depth = 0, cycleId = id, createdAtMs = System.currentTimeMillis())
         messages.add(m)
         touch(conversationId, body, ME, m.time, 0)
         route(m)
         Persistence.save()
     }
 
-    /** Mention router: one queued execution per mentioned agent. No auto-send. */
+    /**
+     * Conversation event dispatcher. User messages keep the exact old
+     * behaviour (mention = only those agents, no mention = broadcast).
+     * Agent messages are events too: they are delivered to the OTHER member
+     * agents of a group (never the sender, never in a DM), gated by
+     * ConversationEngine loop/dedupe/cooldown limits. Each recipient agent
+     * then decides RESPOND/IGNORE itself in its own session.
+     */
+    private val lastAutoAt = mutableMapOf<String, Long>()
+
     fun route(message: Message) {
+        val conv = conversation(message.conversationId) ?: return
         val ids = encodedRegex.findAll(message.text).map { it.groupValues[1] }.toSet()
-        val members = conversation(message.conversationId)?.memberIds ?: emptyList()
+        val members = conv.memberIds
         val memberAgents = agents.filter { it.id in members }.map { it.id }
         val repliedTo = message.replyTo?.let { message(it)?.senderId }
-        val targets = when {
-            EVERYONE in ids -> memberAgents
-            ids.isNotEmpty() -> ids.filter { it in memberAgents }
-            repliedTo != null && repliedTo in memberAgents -> listOf(repliedTo)
-            else -> memberAgents
-        }
-        targets.distinct().forEach { agentId ->
+        val origin = ConversationEngine.originOf(message.senderId)
+        if (origin == ConversationEngine.Origin.AGENT && !conv.isGroup) return
+        val targets = ConversationEngine.targets(
+            message.senderId, memberAgents, ids - EVERYONE, EVERYONE in ids, repliedTo,
+        )
+        val nowMs = System.currentTimeMillis()
+        targets.forEach { agentId ->
+            if (executions.any { it.messageId == message.id && it.agentId == agentId }) return@forEach
+            if (origin == ConversationEngine.Origin.AGENT) {
+                val cycleMsgs = messages.filter { it.cycleId == message.cycleId && message.cycleId != 0 }
+                val autoExecs = executions.filter { e -> cycleMsgs.any { it.id == e.messageId && it.origin == "AGENT" } }
+                val decision = ConversationEngine.gate(
+                    depth = message.depth,
+                    autoInCycle = autoExecs.size,
+                    autoForAgentInCycle = autoExecs.count { it.agentId == agentId },
+                    lastAutoAtMs = lastAutoAt[agentId] ?: 0L,
+                    nowMs = nowMs,
+                    createdAtMs = if (message.createdAtMs > 0) message.createdAtMs else nowMs,
+                    alreadyQueuedOrDone = false,
+                )
+                if (decision != ConversationEngine.Decision.RESPOND) {
+                    executions.add(Execution(nextId++, message.id, agentId,
+                        if (decision == ConversationEngine.Decision.WAIT) "IGNORED:cooldown" else "IGNORED:loop-limit"))
+                    return@forEach
+                }
+                lastAutoAt[agentId] = nowMs
+            }
             executions.add(Execution(nextId++, message.id, agentId, "QUEUED"))
         }
-        // User tapping Send in Musenger is the confirmation; route into
-        // each connected agent session and bring replies back here.
+        // User tapping Send (or an agent reply landing) is the trigger; route
+        // into each connected agent session and bring replies back here.
         ReplyEngine.processAll()
+    }
+
+    /** Text actually injected into a recipient session for [message]. */
+    fun deliveryText(message: Message, recipientId: String): String {
+        val plain = plain(message.text)
+        if (message.origin != "AGENT") return plain
+        val mentioned = encodedRegex.findAll(message.text).any { it.groupValues[1] == recipientId }
+        return ConversationEngine.deliveryText(identity(message.senderId).name, plain, mentioned)
     }
 
     /** Incoming reply detected in the agent session, posted to unified thread. */
     fun addAgentReply(agentId: String, conversationId: String, replyToMsgId: Int, text: String) {
         val body = text.trim()
         if (body.isEmpty()) return
-        if (messages.any { it.senderId == agentId && it.replyTo == replyToMsgId && it.text == body }) return
+        if (messages.any { it.senderId == agentId && it.replyTo == replyToMsgId && it.text == encode(body) }) return
         if (conversation(conversationId) == null) return
-        val m = Message(nextId++, conversationId, agentId, body, now(), replyToMsgId)
+        val parent = message(replyToMsgId)
+        val m = Message(nextId++, conversationId, agentId, encode(body), now(), replyToMsgId,
+            origin = "AGENT", depth = (parent?.depth ?: 0) + 1,
+            cycleId = parent?.cycleId?.takeIf { it != 0 } ?: replyToMsgId,
+            createdAtMs = System.currentTimeMillis())
         messages.add(m)
         touch(conversationId, body, agentId, m.time, 1)
         conversation(conversationId)?.let { c ->
@@ -201,6 +245,9 @@ object Store {
             Notify.reply(c, identity(agentId).name, body, mine)
         }
         Persistence.save()
+        // Autonomous engine: an agent message is a conversation event for the
+        // other group members, not just a published bubble.
+        route(m)
     }
 
     fun deliveryLabel(messageId: Int, known: List<Execution>? = null): String? {
@@ -215,6 +262,7 @@ object Store {
                 e.state == "REPLIED" -> "replied ✓"
                 e.state.startsWith("FAILED") -> "failed: " + e.state.removePrefix("FAILED:")
                 e.state.startsWith("UNKNOWN") -> "unknown: " + e.state.removePrefix("UNKNOWN:")
+                e.state.startsWith("IGNORED") -> "ignore korse"
                 else -> e.state.lowercase()
             }
             "$name: $state"

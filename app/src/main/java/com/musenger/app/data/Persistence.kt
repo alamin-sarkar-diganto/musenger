@@ -116,6 +116,8 @@ object Persistence {
                                 o.getInt("id"), o.getString("conversationId"), o.getString("senderId"),
                                 o.getString("text"), o.optString("time"),
                                 if (o.has("replyTo") && !o.isNull("replyTo")) o.getInt("replyTo") else null,
+                                o.optString("origin", if (o.getString("senderId") == ME) "USER" else "AGENT"),
+                                o.optInt("depth", 0), o.optInt("cycleId", 0), o.optLong("createdAtMs", 0L),
                             )
                         )
                     }
@@ -211,6 +213,8 @@ object Persistence {
                         put("id", m.id); put("conversationId", m.conversationId)
                         put("senderId", m.senderId); put("text", m.text); put("time", m.time)
                         m.replyTo?.let { put("replyTo", it) }
+                        put("origin", m.origin); put("depth", m.depth)
+                        put("cycleId", m.cycleId); put("createdAtMs", m.createdAtMs)
                     })
                 }
             })

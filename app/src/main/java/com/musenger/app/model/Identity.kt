@@ -22,6 +22,13 @@ data class Message(
     val text: String,
     val time: String,
     val replyTo: Int? = null,
+    /** USER / AGENT / SYSTEM. Derived from senderId for old persisted rows. */
+    val origin: String = if (senderId == "user_01") "USER" else "AGENT",
+    /** Agent->agent chain depth inside one user cycle (user message = 0). */
+    val depth: Int = 0,
+    /** Id of the user message that started this conversation cycle. */
+    val cycleId: Int = 0,
+    val createdAtMs: Long = 0L,
 )
 
 data class Conversation(

@@ -471,7 +471,7 @@ object ReplyEngine {
             return
         }
         val wv = webViewFor(agentId) ?: return // stays queued until the UI is attached
-        val job = Job(exec.id, agentId, msg.conversationId, msg.id, Store.plain(msg.text), wv)
+        val job = Job(exec.id, agentId, msg.conversationId, msg.id, Store.deliveryText(msg, agentId), wv)
         jobs[agentId] = job
         wv.onResume()
         stage(job, "group chat")
@@ -857,6 +857,12 @@ object ReplyEngine {
             when {
                 done -> {
                     if (job.verifiedGroup) saveGroupUrl(job.agentId, job.web.url)
+                    val trigger = Store.message(job.messageId)
+                    if (trigger?.origin == "AGENT" && ConversationEngine.isIgnoreReply(text)) {
+                        // Agent decided IGNORE/WAIT itself: publish nothing.
+                        finish(job, "IGNORED:agent decision")
+                        return@eval
+                    }
                     Store.addAgentReply(job.agentId, job.conversationId, job.messageId, text)
                     finish(job, "REPLIED")
                     if (!groupRenamed(job.agentId)) {
