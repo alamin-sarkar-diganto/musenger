@@ -30,7 +30,7 @@ import org.json.JSONObject
 object ReplyEngine {
     private const val TAG = "MusengerPipe"
     private const val REPLY_TIMEOUT_MS = 180_000L
-    private const val POLL_MS = 900L
+    private const val POLL_MS = 500L
 
     private class Job(
         val execId: Int, val agentId: String, val conversationId: String,
@@ -48,6 +48,8 @@ object ReplyEngine {
         var beforeUrl = ""
         var beforeTitle = ""
         var beforeChars = 0
+        var candidateIdx = 0
+        var candidateUrl = ""
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -150,6 +152,32 @@ object ReplyEngine {
             .forEach { e.remove(it) }
         e.apply()
     }
+    /**
+     * URL pattern learned from a WORKING group chat (e.g. Mikasa's saved URL):
+     * its path prefix tells us where side chats live on muse.ai, so other
+     * accounts can try direct new-chat URLs instead of relying on a DOM click
+     * that SPA pages often swallow (new-chat-no-change).
+     */
+    private fun learnedChatPrefixes(): List<String> {
+        val prefs = groupPrefs() ?: return emptyList()
+        val prefixes = linkedSetOf<String>()
+        prefs.all.entries.forEach { (k, v) ->
+            val url = v as? String ?: return@forEach
+            if (!k.startsWith("group_") || k.endsWith("_status")) return@forEach
+            if (!isConcreteChat(url)) return@forEach
+            val path = cleanUrl(url).removePrefix("https://muse.ai").removePrefix("http://muse.ai")
+            val prefix = path.substringBeforeLast('/', "")
+            if (prefix.isNotEmpty()) prefixes.add(prefix)
+        }
+        return prefixes.toList()
+    }
+    private fun newChatCandidates(agentId: String): List<String> {
+        val out = linkedSetOf<String>()
+        learnedChatPrefixes().forEach { out.add("https://muse.ai$it/new") }
+        listOf("/chat/new", "/chats/new", "/side-chat/new", "/side-chats/new", "/new")
+            .forEach { out.add("https://muse.ai$it") }
+        return out.filter { !sameUrl(it, knownMainUrl(agentId)) && !sameUrl(it, savedGroupUrl(agentId)) }
+    }
     private fun cleanUrl(url: String) = url.substringBefore('#').substringBefore('?').trimEnd('/')
     private fun isConcreteChat(url: String): Boolean {
         val path = cleanUrl(url).removePrefix("https://muse.ai").removePrefix("http://muse.ai")
@@ -163,7 +191,7 @@ object ReplyEngine {
         webViews.values.forEach { addToHost(it) }
         // Stagger session loads: four muse.ai pages booting at once froze the UI.
         Store.agents.filter { Store.connected(it.id) }.forEachIndexed { i, a ->
-            main.postDelayed({ prewarm(a.id) }, 600L + i * 900L)
+            main.postDelayed({ prewarm(a.id) }, 1_500L + i * 2_000L)
         }
         processAll()
     }
@@ -194,7 +222,7 @@ object ReplyEngine {
         // Small render surface: full-screen hidden pages were the biggest GPU/CPU cost.
         // 1080px wide = a normal phone CSS width; 540px collapsed the page so
         // the sidebar / new-chat controls never rendered for group formation.
-        h.addView(wv, 0, ViewGroup.LayoutParams(900, 1200))
+        h.addView(wv, 0, ViewGroup.LayoutParams(840, 1050))
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -333,6 +361,10 @@ object ReplyEngine {
                 }
                 beforeUrl.isNotEmpty() ->
                     main.postDelayed({ ensureGroupIdle(agentId, tries + 1, beforeUrl, beforeTitle, beforeChars, viaGroupLink) }, 800)
+                o.optString("groupHref").isNotEmpty() -> {
+                    wv.loadUrl(o.optString("groupHref"))
+                    main.postDelayed({ ensureGroupIdle(agentId, tries + 1, url, title, chars, viaGroupLink = true) }, 1100)
+                }
                 o.optBoolean("groupLink") -> eval(wv, clickGroupJs) {
                     main.postDelayed({ ensureGroupIdle(agentId, tries + 1, url, title, chars, viaGroupLink = true) }, 900)
                 }
@@ -560,14 +592,22 @@ object ReplyEngine {
                     stage(job, "group: saved chat nai, notun banaitese")
                     ensureGroup(job)
                 }
+                o.optString("groupHref").isNotEmpty() && job.groupTries < 6 -> {
+                    // Chat-list inspection found the "group" chat link: navigate
+                    // straight to its href instead of clicking (clicks get swallowed).
+                    stage(job, "group chat khultese (link)")
+                    job.groupTries++
+                    job.beforeUrl = url; job.beforeTitle = title; job.beforeChars = chars
+                    job.web.loadUrl(o.optString("groupHref"))
+                    later(job, 1100) { ensureGroup(job) }
+                }
                 o.optBoolean("groupLink") && job.groupTries < 6 -> {
                     stage(job, "group link click")
                     job.groupTries++
                     job.beforeUrl = url; job.beforeTitle = title; job.beforeChars = chars
                     eval(job.web, clickGroupJs) { later(job, 900) { ensureGroup(job) } }
                 }
-                job.createTries >= 2 ->
-                    finish(job, "FAILED:group fail [new-chat-no-change] main chat e pathai nai (tap kore retry)")
+                job.createTries >= 2 -> tryCandidateUrl(job)
                 job.groupTries >= 14 ->
                     finish(job, "FAILED:group fail [control-pai-nai] main chat e pathai nai (tap kore retry)")
                 !o.optBoolean("newChat") && job.sidebarTries < 3 -> {
@@ -582,7 +622,12 @@ object ReplyEngine {
                     job.beforeUrl = url; job.beforeTitle = title; job.beforeChars = chars
                     eval(job.web, clickNewChatJs) { clicked ->
                         if (!alive(job)) return@eval
-                        if (clicked == "clicked") {
+                        if (clicked.startsWith("href:")) {
+                            job.createTries++
+                            stage(job, "group: new chat URL khultese")
+                            job.web.loadUrl(clicked.removePrefix("href:"))
+                            later(job, 1200) { verifyCreate(job, 0) }
+                        } else if (clicked == "clicked") {
                             job.createTries++
                             stage(job, "group: new chat click, verify")
                             later(job, 1000) { verifyCreate(job, 0) }
@@ -638,8 +683,60 @@ object ReplyEngine {
                         stage(job, "group: sidebar khule abar try")
                         job.sidebarTries++
                         eval(job.web, openSidebarJs) { later(job, 800) { ensureGroup(job) } }
-                    } else finish(job, "FAILED:group fail [new-chat-no-change] Agents > profile e group chat URL paste koro, main chat e pathai nai (tap kore retry)")
+                    } else tryCandidateUrl(job)
                 }
+            }
+        }
+    }
+
+    /**
+     * DOM new-chat click changed nothing (SPA swallow). Alternative: load a
+     * direct new-chat URL — first the pattern learned from a working account's
+     * group URL (Mikasa), then common muse.ai patterns. A candidate only
+     * counts with fresh-chat proof (empty composer, low history, not main).
+     */
+    private fun tryCandidateUrl(job: Job) {
+        if (!alive(job)) return
+        val candidates = newChatCandidates(job.agentId)
+        if (job.candidateIdx >= candidates.size) {
+            finish(job, "FAILED:group fail [new-chat-no-change] Agents > profile e group chat URL paste koro, main chat e pathai nai (tap kore retry)")
+            return
+        }
+        val url = candidates[job.candidateIdx++]
+        job.candidateUrl = url
+        job.beforeUrl = job.web.url.orEmpty()
+        stage(job, "group: direct URL try ${job.candidateIdx}/${candidates.size}")
+        setGroupStatus(job.agentId, "group: direct new-chat URL try kortese ($url)")
+        job.web.loadUrl(url)
+        later(job, 1600) { verifyCandidate(job, 0) }
+    }
+
+    private fun verifyCandidate(job: Job, tries: Int) {
+        eval(job.web, probeJs) { res ->
+            if (!alive(job)) return@eval
+            val o = runCatching { JSONObject(res) }.getOrNull()
+            val url = o?.optString("url").orEmpty()
+            val title = o?.optString("title").orEmpty()
+            val chars = o?.optInt("chars") ?: 0
+            val fresh = o?.optBoolean("composer") == true && o.optBoolean("composerEmpty") &&
+                chars < 2500 && !sameUrl(url, knownMainUrl(job.agentId)) &&
+                (title.matches(Regex("(?i)new chat|untitled.*|group|")) || isConcreteChat(url))
+            when {
+                title.equals("group", true) && isConcreteChat(url) -> {
+                    saveGroupUrl(job.agentId, url); markGroupNamed(job.agentId)
+                    job.groupReady = true; job.verifiedGroup = true
+                    setGroupStatus(job.agentId, "group connected: direct URL e 'group' chat")
+                    waitForComposer(job, 0)
+                }
+                fresh && !sameUrl(url, job.beforeUrl) -> {
+                    // Direct URL opened a provably fresh dedicated chat.
+                    if (isConcreteChat(url)) saveGroupUrl(job.agentId, url)
+                    job.verifiedGroup = true
+                    setGroupStatus(job.agentId, "group: direct URL e fresh chat (${job.candidateUrl})")
+                    renameGroup(job)
+                }
+                tries < 3 -> later(job, 900) { verifyCandidate(job, tries + 1) }
+                else -> tryCandidateUrl(job)
             }
         }
     }
@@ -761,8 +858,8 @@ object ReplyEngine {
             val text = cleanReply(obj?.optString("text").orEmpty())
             val streaming = obj?.optBoolean("stop") ?: false
             val same = if (text.isNotEmpty() && text == last) stable + 1 else 0
-            // ~2.7s unchanged; ~18s if a "stop" button never goes away.
-            val done = (same >= 3 && !streaming) || same >= 20
+            // ~1s unchanged; ~12s if a "stop" button never goes away.
+            val done = (same >= 2 && !streaming) || same >= 24
             when {
                 done -> {
                     if (job.verifiedGroup) saveGroupUrl(job.agentId, job.web.url)
@@ -799,8 +896,8 @@ object ReplyEngine {
     // ---- page scripts ----
 
     private val findJs = """
-        function shown(e){var r=e.getBoundingClientRect();var s=getComputedStyle(e);
-          return r.width>10&&r.height>10&&s.visibility!=='hidden'&&s.display!=='none';}
+        function shown(e){var r=e.getBoundingClientRect();
+          return r.width>10&&r.height>10&&(e.offsetParent!==null||r.top>=0);}
         function composer(){
           var els=[].slice.call(document.querySelectorAll('textarea,[contenteditable="true"],[role="textbox"],input[type="text"]'));
           els=els.filter(function(e){var r=e.getBoundingClientRect();
@@ -858,7 +955,7 @@ object ReplyEngine {
           var els=[].slice.call(document.querySelectorAll(
             '[data-testid*="message"],[data-role],[class*="message"],[role="article"],article'));
           els=els.filter(function(e){
-            var t=norm(e.innerText||e.textContent||'');
+            var t=norm(e.textContent||'');
             return shown(e)&&t.length>0&&t.length<6000;
           });
           // Keep outermost node per message: drop nodes contained in another kept node.
@@ -869,12 +966,12 @@ object ReplyEngine {
         function nodeRole(e){
           var s=((e.getAttribute('aria-label')||'')+' '+(e.getAttribute('data-testid')||'')+' '+
                  (e.getAttribute('data-role')||'')+' '+(e.className||'')).toLowerCase();
-          var first=norm((e.innerText||e.textContent||'').split('\n')[0]||'').toLowerCase();
+          var first=norm((e.textContent||'').split('\n')[0]||'').toLowerCase();
           if(/assistant/.test(s)||first==='assistant message'||first==='assistant') return 'assistant';
           if(/\buser\b|human/.test(s)||first==='user message'||first==='user'||first==='you') return 'user';
           return '';
         }
-        function nodeText(e){return stripLabels((e.innerText||e.textContent||'').slice(0,3000));}
+        function nodeText(e){return stripLabels((e.textContent||'').slice(0,3000));}
         function hash(t){var h=0;for(var i=0;i<t.length;i++){h=((h<<5)-h+t.charCodeAt(i))|0;}return ''+h;}
     """.trimIndent()
 
@@ -887,9 +984,16 @@ object ReplyEngine {
           var h=document.querySelector('h1,[data-testid*="title"],[class*="chat-title"],[class*="conversation-title"]');
           if(h) title=norm(h.innerText||h.textContent||'');
           if(!title) title=norm((document.title||'').replace(/\s*[-|].*$/,''));
+          var gEl=groupEls().filter(function(e){return (e.href||'').indexOf('muse.ai')>=0;})[0];
+          var nc=newChatEl();
+          var chatLinks=[].slice.call(document.querySelectorAll('a[href]')).filter(function(a){
+            return /muse\.ai\/(chat|chats|side-chat|side-chats|c)\//.test(a.href||'');
+          }).length;
           return JSON.stringify({
             url: location.href, title: title, groupLink: groupEls().length>0,
-            newChat: !!newChatEl(), chars: body.length,
+            groupHref: gEl?gEl.href:'', chatLinks: chatLinks,
+            ncHref: nc?(nc.href||''):'', ncLabel: nc?label(nc).slice(0,60):'',
+            newChat: !!nc, chars: body.length,
             composer: !!composer(),
             composerEmpty: (function(){var c=composer();return !!c&&typed(c).length===0;})(),
             login: !composer() && /log ?in|sign ?in|continue with/i.test(body)
@@ -913,6 +1017,7 @@ object ReplyEngine {
           $findJs
           var t=newChatEl();
           if(!t) return 'none';
+          if(t.href&&/muse\.ai/.test(t.href)&&t.href!==location.href) return 'href:'+t.href;
           realClick(t);
           return 'clicked';
         })()
