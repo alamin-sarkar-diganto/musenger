@@ -320,13 +320,11 @@ fun GroupPickerScreen(agentId: String) {
                     // embedded shell without navigation.
                     runCatching {
                         if (androidx.webkit.WebViewFeature.isFeatureSupported(
-                                androidx.webkit.WebViewFeature.REQUESTED_WITH_HEADER_MODE
+                                androidx.webkit.WebViewFeature.REQUESTED_WITH_HEADER_ALLOW_LIST
                             )
                         ) {
-                            androidx.webkit.WebSettingsCompat.setRequestedWithHeaderMode(
-                                wv.settings,
-                                androidx.webkit.WebSettingsCompat.REQUESTED_WITH_HEADER_NO_HEADER,
-                            )
+                            androidx.webkit.WebSettingsCompat
+                                .setRequestedWithHeaderOriginAllowList(wv.settings, emptySet())
                         }
                     }
                     wv.webViewClient = object : WebViewClient() {
