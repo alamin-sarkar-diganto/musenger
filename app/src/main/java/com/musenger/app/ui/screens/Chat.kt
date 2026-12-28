@@ -147,7 +147,7 @@ fun Bubble(
                         .padding(horizontal = 13.dp, vertical = if (AppPrefs.compact) 6.dp else 9.dp),
                 ) {
                     if (!own && showName) Text(Store.identity(m.senderId).name, color = theme.accent, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                    m.replyTo?.let { Store.message(it) }?.let { q ->
+                    m.replyTo?.let { Store.message(it) }?.takeUnless { Store.isJunk(it) }?.let { q ->
                         Row(
                             Modifier.padding(vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp))
                                 .background(ink.copy(alpha = 0.10f)),
@@ -405,7 +405,7 @@ fun ChatScreen(id: String, highlight: Int?) {
     val list by remember(id) {
         derivedStateOf {
             val hidden = Pacer.held.mapTo(HashSet()) { it.id }
-            Store.messages.filter { it.conversationId == id && it.id !in hidden }
+            Store.messages.filter { it.conversationId == id && it.id !in hidden && !Store.isJunk(it) }
         }
     }
     val execs by remember { derivedStateOf { Store.executions.groupBy { it.messageId } } }
@@ -548,7 +548,7 @@ fun ThreadScreen(rootId: Int) {
             val hidden = Pacer.held.mapTo(HashSet()) { it.id }
             val ids = mutableSetOf(rootId)
             val out = mutableListOf(Store.message(rootId) ?: root)
-            Store.messages.forEach { if (it.replyTo in ids && it.id !in hidden) { ids.add(it.id); out.add(it) } }
+            Store.messages.forEach { if (it.replyTo in ids && it.id !in hidden) { ids.add(it.id); if (!Store.isJunk(it)) out.add(it) } }
             out
         }
     }

@@ -416,6 +416,11 @@ object ReplyEngine {
             main.post { process(agentId) }
             return
         }
+        if (Store.isJunk(msg)) { // queued by an older version before a restart
+            setState(exec.id, "IGNORED:agent decision")
+            main.post { process(agentId) }
+            return
+        }
         val wv = webViewFor(agentId) ?: return // stays queued until the UI is attached
         val job = Job(exec.id, agentId, msg.conversationId, msg.id, Store.deliveryText(msg, agentId), wv)
         jobs[agentId] = job
@@ -651,7 +656,9 @@ object ReplyEngine {
                 finish(job, "UNKNOWN:page left the group chat, check muse.ai")
                 return@eval
             }
-            val text = cleanReply(obj?.optString("text").orEmpty())
+            val text = ConversationEngine.cleanCapture(
+                cleanReply(obj?.optString("text").orEmpty()), job.text, Store.identity(job.agentId).name,
+            )
             val streaming = obj?.optBoolean("stop") ?: false
             val now = SystemClock.elapsedRealtime()
             if (streaming) job.sawStop = true
@@ -667,13 +674,15 @@ object ReplyEngine {
                 done -> {
                     if (job.verifiedGroup) saveGroupUrl(job.agentId, job.web.url)
                     val trigger = Store.message(job.messageId)
-                    if (trigger?.origin == "AGENT" && ConversationEngine.isIgnoreReply(text)) {
-                        // Agent decided IGNORE/WAIT itself: publish nothing.
+                    if (ConversationEngine.isIgnoreReply(text) ||
+                        (trigger?.origin == "AGENT" && ConversationEngine.isWaitReply(text))
+                    ) {
+                        // Agent decided to stay silent: publish and forward nothing.
                         finish(job, "IGNORED:agent decision")
                         return@eval
                     }
-                    Store.addAgentReply(job.agentId, job.conversationId, job.messageId, text)
-                    finish(job, "REPLIED")
+                    val published = Store.addAgentReply(job.agentId, job.conversationId, job.messageId, text)
+                    finish(job, if (published) "REPLIED" else "IGNORED:duplicate")
                 }
                 SystemClock.elapsedRealtime() - since >= REPLY_TIMEOUT_MS -> {
                     finish(job, if (text.isNotEmpty()) "UNKNOWN:reply did not finish, check muse.ai" else "UNKNOWN:no reply in 3 minutes")
@@ -731,7 +740,7 @@ object ReplyEngine {
         function stripLabels(t){
           var lines=(t||'').split('\n').map(function(l){return l.trim();});
           while(lines.length&&/^(assistant message|user message|assistant|user|you|rem|mikasa|yor|anya)$/i.test(lines[0])) lines.shift();
-          return lines.join('\n').replace(/^(assistant|user) message\s*/i,'').trim();
+          return lines.join('\n').replace(/^(assistant|user) message\s*/i,'').replace(/^you\s*:\s*/i,'').trim();
         }
         function msgNodes(){
           var els=[].slice.call(document.querySelectorAll(
@@ -753,6 +762,7 @@ object ReplyEngine {
                  (e.getAttribute('data-role')||'')+' '+(e.className||'')).toLowerCase();
           var first=norm((e.textContent||'').split('\n')[0]||'').toLowerCase();
           if(/assistant/.test(s)||/^assistant message/.test(first)||first==='assistant') return 'assistant';
+          if(/^you\s*:/.test(first)) return 'user';
           if(/\buser\b|human/.test(s)||/^user message/.test(first)||first==='user'||first==='you') return 'user';
           return '';
         }

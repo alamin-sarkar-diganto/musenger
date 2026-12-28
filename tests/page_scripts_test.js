@@ -24,4 +24,11 @@ l.insertAdjacentHTML('beforeend',msg('assistant','hi jaan'));
 let r=JSON.parse(run('replyJs',{text:'hi'}));t('identical short reply captured',r.text==='hi jaan'&&!r.stop);
 l.insertAdjacentHTML('afterend','<button>Stop</button>');
 t('stop button detected',JSON.parse(run('replyJs',{text:'hi'})).stop===true);
+// The page echoes our own prompt with a "You:" label before the agent answers.
+const sent='[Mikasa] hello (reply max 30 words, or IGNORE)';
+run('submitJs');
+l.insertAdjacentHTML('beforeend','<div class="message">You:'+sent+'</div>');
+t('own echo is not a reply',JSON.parse(run('replyJs',{text:sent})).text!==sent&&!/Mikasa\]/.test(JSON.parse(run('replyJs',{text:sent})).text));
+l.insertAdjacentHTML('beforeend',msg('assistant','IGNORE'));
+t('reply after echo captured',JSON.parse(run('replyJs',{text:sent})).text==='IGNORE');
 console.log(ok.filter(Boolean).length+'/'+ok.length);

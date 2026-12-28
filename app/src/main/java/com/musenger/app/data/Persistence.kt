@@ -26,6 +26,7 @@ object Persistence {
         prefs = context.getSharedPreferences("musenger_prefs", Context.MODE_PRIVATE)
         file = File(context.filesDir, "musenger_store.json")
         load()
+        Store.repairPreviews()
     }
 
     private fun load() {

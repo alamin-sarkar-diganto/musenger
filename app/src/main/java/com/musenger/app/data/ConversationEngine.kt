@@ -89,26 +89,72 @@ object ConversationEngine {
         else -> Decision.RESPOND
     }
 
-    /** Exact-token decision replies from an agent session. */
-    fun isIgnoreReply(text: String): Boolean {
-        val t = text.trim().trim('.', '!', ' ').uppercase()
-        return t == "IGNORE" || t == "WAIT" || t == "[IGNORE]" || t == "[WAIT]"
+    /** IGNORE alone, any case, with any punctuation, symbols or emoji around it. */
+    private val ignoreOnly = Regex("""^[\s\p{P}\p{S}\p{M}\p{Cf}]*ignore[\s\p{P}\p{S}\p{M}\p{Cf}]*$""", RegexOption.IGNORE_CASE)
+    private val waitTokens = setOf("WAIT", "[WAIT]")
+
+    /** A reply that must never be published or forwarded, whoever triggered it. */
+    fun isIgnoreReply(text: String): Boolean = ignoreOnly.matches(text)
+
+    /** WAIT stays a silent answer only to agent messages: to the user it can be a real reply. */
+    fun isWaitReply(text: String): Boolean = text.trim().trimEnd('.', '!').uppercase() in waitTokens
+
+    // Text only the app writes. The legacy lines cover chats that still hold the v0.3.6 prompt.
+    private val roleLabel = Regex("""^\s*(?:(?:assistant|user) message|(?:you|assistant|muse)\s*:)\s*""", RegexOption.IGNORE_CASE)
+    private val legacyPrompt = Regex(
+        """\[Musenger group][\s\S]*?(?:sudhu\s+IGNORE\s+lekho,\s*ar\s+kichu\s+na\.|no\s+recap/quote/label\)\.(?!\s*Relevant\s+na))""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val shortPrompt = Regex("""\[[^\]\n]{1,40}][^\n]*?\(reply max 30 words(?:, or IGNORE)?\)""", RegexOption.IGNORE_CASE)
+    private val strayInstruction = Regex("""\(reply max 30 words(?:, or IGNORE)?\)""", RegexOption.IGNORE_CASE)
+
+    /** True for text that carries any part of a forwarded prompt. */
+    fun hasPromptText(text: String): Boolean =
+        text.contains("[Musenger group]", true) || strayInstruction.containsMatchIn(text) ||
+            text.contains("sudhu IGNORE lekho", true)
+
+    /**
+     * The agent's own words from a captured page node: role labels, the
+     * agent's own name label and any echoed prompt are removed. Empty = there
+     * is no reply in this node (yet).
+     */
+    fun cleanCapture(captured: String, sent: String, agentName: String): String {
+        var t = captured.trim()
+        // Our exact outgoing prompt, however the page re-wrapped its whitespace.
+        if (hasPromptText(sent)) {
+            val words = sent.trim().split(Regex("\\s+")).joinToString("\\s*") { Regex.escape(it) }
+            t = Regex(words).replace(t, "")
+        }
+        t = shortPrompt.replace(legacyPrompt.replace(t, ""), "")
+        // A cut-off echo (still rendering, or truncated) is not a reply.
+        if (hasPromptText(t)) return ""
+        val ownName = Regex("""^\s*(?:\[${Regex.escape(agentName)}]|${Regex.escape(agentName)}\s*:)\s*""", RegexOption.IGNORE_CASE)
+        var before: String
+        do {
+            before = t
+            t = ownName.replace(roleLabel.replace(t, ""), "")
+        } while (t != before)
+        t = t.trim()
+        // What is left of a bare echo of the user's own message ("You: hi").
+        if (captured.trim().startsWith("you:", true) && t == sent.trim()) return ""
+        return t
+    }
+
+    /** Same words, ignoring case and spacing. */
+    fun sameReply(a: String, b: String): Boolean {
+        fun key(s: String) = s.trim().replace(Regex("\\s+"), " ").lowercase()
+        return key(a) == key(b)
     }
 
     fun dedupeKey(messageId: Int, agentId: String) = "$messageId->$agentId"
 
     /**
      * Text delivered into a recipient agent's "group" session for an
-     * agent-originated message. Carries attribution + the decision contract.
+     * agent-originated message: one line, so little can leak into a capture.
      * User messages are delivered verbatim (existing behaviour).
      */
     fun deliveryText(senderName: String, plainText: String, mentionedRecipient: Boolean): String {
-        val ask = if (mentionedRecipient) {
-            "Tumake mention korse, reply dao (1-3 line, max 30 words, no recap/quote/label)."
-        } else {
-            "Relevant hole nijer moto short reply dao (1-3 line, max 30 words, no recap/quote/label). " +
-                "Relevant na hole, ba already bola hoye gele, sudhu IGNORE lekho, ar kichu na."
-        }
-        return "[Musenger group] $senderName: $plainText\n$ask"
+        val ask = if (mentionedRecipient) "(reply max 30 words)" else "(reply max 30 words, or IGNORE)"
+        return "[$senderName] ${plainText.trim().replace(Regex("\\s*\\n\\s*"), " ")} $ask"
     }
 }

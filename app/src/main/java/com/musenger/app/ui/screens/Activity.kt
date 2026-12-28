@@ -34,7 +34,7 @@ private data class Event(
 @Composable
 fun FeedScreen() {
     var tab by rememberSaveable { mutableStateOf(1) }
-    val events = Store.messages.reversed().map { m ->
+    val events = Store.messages.reversed().filterNot { Store.isJunk(it) }.map { m ->
         Event(
             m.senderId,
             Store.conversation(m.conversationId)?.let { it.title.ifEmpty { "Direct message" } } ?: "Left group",
@@ -128,7 +128,7 @@ fun DetailsScreen(messageId: Int) {
                 }
             }
             Panel {
-                val q = m.replyTo?.let { Store.message(it) }
+                val q = m.replyTo?.let { Store.message(it) }?.takeUnless { Store.isJunk(it) }
                 SettingRow(
                     Icons.Outlined.ChatBubbleOutline, "Reply reference",
                     q?.let { "Replying to ${Store.identity(it.senderId).name} · ${it.time}" } ?: "Not a reply",

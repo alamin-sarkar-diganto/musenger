@@ -134,7 +134,7 @@ object Store {
     fun peekNextId() = nextId
     fun restoreNextId(value: Int) { if (value > nextId) nextId = value }
 
-    fun searchable(): List<Message> = messages
+    fun searchable(): List<Message> = messages.filterNot { isJunk(it) }
     fun message(id: Int) = messages.firstOrNull { it.id == id }
 
     private val timeFormat = SimpleDateFormat("d MMM, h:mm a", Locale.US)
@@ -146,6 +146,18 @@ object Store {
         if (i < 0) return
         val c = conversations.removeAt(i)
         conversations.add(0, c.copy(preview = body, previewSenderId = senderId, time = time, unread = c.unread + unread))
+    }
+
+    /** Replaces chat-list previews that an older version saved from a junk bubble. */
+    fun repairPreviews() {
+        conversations.indices.forEach { i ->
+            val c = conversations[i]
+            val sender = c.previewSenderId
+            if (sender == null || sender == ME) return@forEach
+            if (!ConversationEngine.isIgnoreReply(c.preview) && !ConversationEngine.hasPromptText(c.preview)) return@forEach
+            val last = messages.lastOrNull { it.conversationId == c.id && !isJunk(it) }
+            conversations[i] = c.copy(preview = last?.text ?: "No messages yet", previewSenderId = last?.senderId, unread = 0)
+        }
     }
 
     /** Turns typed @handles into permanent ids. */
@@ -183,7 +195,12 @@ object Store {
      */
     private val lastAutoAt = mutableMapOf<String, Long>()
 
+    /** IGNORE bubbles and prompt echoes (including ones saved by older versions) are never shown or forwarded. */
+    fun isJunk(m: Message): Boolean = m.senderId != ME &&
+        (ConversationEngine.isIgnoreReply(m.text) || ConversationEngine.hasPromptText(m.text))
+
     fun route(message: Message) {
+        if (isJunk(message)) return
         val conv = conversation(message.conversationId) ?: return
         val ids = encodedRegex.findAll(message.text).map { it.groupValues[1] }.toSet()
         val members = conv.memberIds
@@ -231,13 +248,27 @@ object Store {
         return ConversationEngine.deliveryText(identity(message.senderId).name, plain, mentioned)
     }
 
-    /** Incoming reply detected in the agent session, posted to unified thread. */
-    fun addAgentReply(agentId: String, conversationId: String, replyToMsgId: Int, text: String) {
+    /**
+     * Incoming reply detected in the agent session, posted to unified thread.
+     * The only place an agent bubble is created, so pacing and agent-to-agent
+     * routing can never see what is rejected here. False = nothing published.
+     */
+    fun addAgentReply(agentId: String, conversationId: String, replyToMsgId: Int, text: String): Boolean {
         val body = text.trim()
-        if (body.isEmpty()) return
-        if (messages.any { it.senderId == agentId && it.replyTo == replyToMsgId && it.text == encode(body) }) return
-        if (conversation(conversationId) == null) return
+        if (body.isEmpty() || ConversationEngine.isIgnoreReply(body) || ConversationEngine.hasPromptText(body)) return false
+        if (conversation(conversationId) == null) return false
         val parent = message(replyToMsgId)
+        // Repeats: same words twice in one cycle, or again soon in agent-to-agent chatter.
+        val encoded = encode(body)
+        val last = messages.lastOrNull { it.senderId == agentId && it.conversationId == conversationId }
+        if (messages.any {
+                it.senderId == agentId && it.conversationId == conversationId &&
+                    (it.replyTo == replyToMsgId || (parent != null && it.cycleId == parent.cycleId && parent.cycleId != 0)) &&
+                    ConversationEngine.sameReply(it.text, encoded)
+            } || (parent?.origin == "AGENT" && last != null &&
+                System.currentTimeMillis() - last.createdAtMs < ConversationEngine.TTL_MS &&
+                ConversationEngine.sameReply(last.text, encoded))
+        ) return false
         val m = Message(nextId++, conversationId, agentId, encode(body), now(), replyToMsgId,
             origin = "AGENT", depth = (parent?.depth ?: 0) + 1,
             cycleId = parent?.cycleId?.takeIf { it != 0 } ?: replyToMsgId,
@@ -247,6 +278,7 @@ object Store {
         Pacer.hold(m)
         Persistence.save()
         route(m)
+        return true
     }
 
     /** A paced reply becomes visible: list order follows what the user actually saw. */

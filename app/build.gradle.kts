@@ -14,8 +14,8 @@ android {
         applicationId = "com.musenger.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 27
-        versionName = "0.3.6"
+        versionCode = 28
+        versionName = "0.3.7"
     }
     buildTypes {
         release {
