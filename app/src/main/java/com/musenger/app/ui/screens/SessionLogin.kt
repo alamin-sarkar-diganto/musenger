@@ -30,6 +30,8 @@ import com.musenger.app.data.Store
 import com.musenger.app.ui.components.Note
 import com.musenger.app.ui.components.SoftButton
 import com.musenger.app.ui.components.TopBar
+import kotlinx.coroutines.delay
+import org.json.JSONArray
 
 /**
  * Manual login container (v0.2.2 black-blank fix).
@@ -226,9 +228,45 @@ fun GroupPickerScreen(agentId: String) {
     var loading by remember { mutableStateOf(true) }
     var currentUrl by remember { mutableStateOf("") }
     var saved by remember { mutableStateOf(false) }
+    // v0.2.15: muse.ai home is the MAIN chat; there is no chat-list route.
+    // Side chats live at /thread/<id> and their links sit in the (often
+    // hidden) sidebar DOM. So scan the DOM for /thread/ links and show them
+    // as a native list here; "group" is auto-opened when found.
+    var chatLinks by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var autoOpened by remember { mutableStateOf(false) }
+    var scanNote by remember { mutableStateOf("Chat list khujtesi…") }
 
     // Hidden engine WebView must not fight the visible one for the session.
     LaunchedEffect(agentId) { ReplyEngine.release(agentId) }
+
+    LaunchedEffect(agentId) {
+        while (true) {
+            delay(1200)
+            val wv = webView ?: continue
+            wv.evaluateJavascript(SCAN_CHATS_JS) { raw ->
+                val text = runCatching { org.json.JSONObject("{\"v\":$raw}").getString("v") }.getOrDefault("")
+                val arr = runCatching { JSONArray(text) }.getOrNull() ?: return@evaluateJavascript
+                val found = mutableListOf<Pair<String, String>>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val title = o.optString("t").ifBlank { "Side chat" }
+                    val url = o.optString("u")
+                    if (url.isNotBlank() && found.none { it.second == url }) found.add(title to url)
+                }
+                if (found.isNotEmpty()) {
+                    chatLinks = found
+                    scanNote = "${found.size} ta side chat paisi — 'group' tap koro, ba auto khula hole Save dao"
+                    val group = found.firstOrNull { it.first.trim().equals("group", true) }
+                    if (group != null && !autoOpened && !currentUrl.startsWith(group.second)) {
+                        autoOpened = true
+                        scanNote = "'group' chat paisi, khultesi… khulle niche Save dao"
+                        loading = true
+                        wv.loadUrl(group.second)
+                    }
+                }
+            }
+        }
+    }
 
     BackHandler {
         val web = webView
@@ -238,8 +276,7 @@ fun GroupPickerScreen(agentId: String) {
     Column(Modifier.fillMaxSize()) {
         TopBar("${agent.name} group chat", "Ekbar select koro · @${agent.handle}") {}
         Note(
-            "Niche ${agent.name} er Muse khula ache. Chat list theke \"group\" namer side chat ta tap kore kholo, " +
-                "tarpor niche Save chap dao. Ekbar-i lagbe — pore Musenger nijei oi chat e pathabe, main chat e na.",
+            "Chat list ekhanei dekhabe. \"group\" chat auto khula hole niche Save dao; na khulle list theke 'group' tap koro. Ekbar-i lagbe.",
             Icons.Outlined.VerifiedUser,
         )
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -266,6 +303,12 @@ fun GroupPickerScreen(agentId: String) {
                         override fun onPageFinished(view: WebView?, url: String?) {
                             loading = false; currentUrl = url ?: view?.url ?: ""
                             if (view != null) SessionProfile.flush(view)
+                            // Home = main chat, list hidden in sidebar: open it
+                            // so /thread/ links exist for the scan to find.
+                            if (view != null && (url == SessionProfile.HOME || url == "https://muse.ai")) {
+                                view.postDelayed({ view.evaluateJavascript(OPEN_SIDEBAR_JS, null) }, 1800)
+                                view.postDelayed({ view.evaluateJavascript(OPEN_SIDEBAR_JS, null) }, 3800)
+                            }
                         }
                         @Deprecated("Deprecated in Java")
                         override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
@@ -290,13 +333,37 @@ fun GroupPickerScreen(agentId: String) {
                 wv.stopLoading(); wv.destroy()
             },
         )
+        Text(
+            scanNote,
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+        )
+        if (chatLinks.isNotEmpty()) {
+            Column(
+                Modifier.padding(horizontal = 12.dp).fillMaxWidth().heightIn(max = 150.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                chatLinks.take(4).forEach { (title, url) ->
+                    SoftButton(if (title.trim().equals("group", true)) "★ $title" else title) {
+                        loading = true
+                        webView?.loadUrl(url)
+                    }
+                }
+            }
+        }
         Row(
             Modifier.padding(12.dp).fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SoftButton("Chat list / Home", Modifier.weight(1f)) {
+            SoftButton("Chat list kholo", Modifier.weight(1f)) {
+                // No list route exists: home + open the sidebar in-page so
+                // /thread/ links render into the DOM for the scan above.
                 loading = true
+                autoOpened = false
+                scanNote = "Chat list khujtesi…"
                 webView?.loadUrl(SessionProfile.HOME)
+                webView?.postDelayed({ webView?.evaluateJavascript(OPEN_SIDEBAR_JS, null) }, 2500)
+                webView?.postDelayed({ webView?.evaluateJavascript(OPEN_SIDEBAR_JS, null) }, 4500)
             }
             SoftButton(if (saved) "Save hoise ✓" else "Ei chat tai group — Save", Modifier.weight(1f)) {
                 val url = webView?.url ?: currentUrl
@@ -312,3 +379,49 @@ fun GroupPickerScreen(agentId: String) {
         }
     }
 }
+
+/** All /thread/<id> links in the page DOM, shown or hidden in the sidebar. */
+private val SCAN_CHATS_JS = """
+(function(){
+  function norm(s){return (s||'').replace(/\s+/g,' ').trim();}
+  var seen={}, out=[];
+  [].slice.call(document.querySelectorAll('a[href]')).forEach(function(a){
+    var href=a.href||'';
+    if(!/muse\.ai\/thread\/[A-Za-z0-9_-]+/.test(href)) return;
+    if(/\/thread\/new(\/|$|\?|#)/.test(href)) return;
+    var clean=href.split('#')[0].split('?')[0];
+    if(seen[clean]) return; seen[clean]=1;
+    var raw=(a.innerText||a.textContent||'');
+    var first=norm(raw.split('\n').filter(function(l){return norm(l);})[0]||'');
+    var title=first||norm(a.getAttribute('aria-label')||a.title||'');
+    out.push({t:title.slice(0,60), u:clean});
+  });
+  return JSON.stringify(out.slice(0,30));
+})()
+""".trimIndent()
+
+/** Click the hamburger/sidebar toggle so the chat list renders. */
+private val OPEN_SIDEBAR_JS = """
+(function(){
+  function norm(s){return (s||'').replace(/\s+/g,' ').trim();}
+  function label(e){return ((e.getAttribute('aria-label')||'')+' '+(e.title||'')+' '+norm(e.innerText||e.textContent||'')).toLowerCase();}
+  var els=[].slice.call(document.querySelectorAll('button,[role="button"],a'));
+  var t=els.filter(function(b){
+    var r=b.getBoundingClientRect();
+    return r.width>0&&r.top<220&&/(menu|sidebar|navigation|hamburger|chat list|history|open panel|toggle|chats)/.test(label(b))
+      && !/more|options|search|send|attach|settings|new/.test(label(b));
+  }).sort(function(a,b){return a.getBoundingClientRect().left-b.getBoundingClientRect().left;})[0];
+  if(!t){
+    t=els.filter(function(b){
+      var r=b.getBoundingClientRect();
+      return r.width>0&&r.top<160&&r.left<100&&r.width<84&&r.height<84&&!norm(b.innerText||'');
+    })[0];
+  }
+  if(!t) return 'none';
+  ['pointerdown','mousedown','pointerup','mouseup'].forEach(function(x){
+    t.dispatchEvent(new MouseEvent(x,{bubbles:true,cancelable:true,view:window}));
+  });
+  t.click();
+  return 'clicked';
+})()
+""".trimIndent()

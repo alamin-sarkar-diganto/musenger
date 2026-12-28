@@ -194,14 +194,14 @@ object ReplyEngine {
     private fun newChatCandidates(agentId: String): List<String> {
         val out = linkedSetOf<String>()
         learnedChatPrefixes().forEach { out.add("https://muse.ai$it/new") }
-        listOf("/chat/new", "/chats/new", "/side-chat/new", "/side-chats/new", "/new")
+        listOf("/thread/new", "/chat/new", "/chats/new", "/side-chat/new", "/side-chats/new", "/new")
             .forEach { out.add("https://muse.ai$it") }
         return out.filter { !sameUrl(it, knownMainUrl(agentId)) && !sameUrl(it, savedGroupUrl(agentId)) }
     }
     private fun cleanUrl(url: String) = url.substringBefore('#').substringBefore('?').trimEnd('/')
     private fun isConcreteChat(url: String): Boolean {
         val path = cleanUrl(url).removePrefix("https://muse.ai").removePrefix("http://muse.ai")
-        return path.length > 1 && path != "/chat" && path != "/new"
+        return path.length > 1 && path !in setOf("/chat", "/chats", "/thread", "/threads", "/new", "/thread/new", "/chat/new")
     }
     private fun sameUrl(a: String?, b: String?) =
         a != null && b != null && cleanUrl(a) == cleanUrl(b)
@@ -987,7 +987,7 @@ object ReplyEngine {
           }).filter(function(e){return (e.href||'').indexOf('muse.ai')>=0;})[0];
           var nc=newChatEl();
           var chatLinks=[].slice.call(document.querySelectorAll('a[href]')).filter(function(a){
-            return /muse\.ai\/(chat|chats|side-chat|side-chats|c)\//.test(a.href||'');
+            return /muse\.ai\/(thread|chat|chats|side-chat|side-chats|c)\//.test(a.href||'');
           }).length;
           return JSON.stringify({
             url: location.href, title: title, groupLink: groupEls().length>0,
@@ -1060,7 +1060,7 @@ object ReplyEngine {
           // a saved group URL failed [group-chat-list-e-pai-nai]. Only a
           // visible group row or several visible chat links prove it open.
           var chatLinks=[].slice.call(document.querySelectorAll('a[href]')).filter(function(a){
-            return shown(a)&&/muse\.ai\/(chat|chats|side-chat|side-chats|c)\//.test(a.href||'');
+            return shown(a)&&/muse\.ai\/(thread|chat|chats|side-chat|side-chats|c)\//.test(a.href||'');
           }).length;
           if(groupEls().length>0||chatLinks>=2) return 'already:'+chatLinks;
           var els=[].slice.call(document.querySelectorAll('button,[role="button"],a'));
