@@ -31,6 +31,32 @@ object ConversationEngine {
     const val COOLDOWN_MS = 4_000L        // min gap between auto deliveries to one agent
     const val TTL_MS = 10 * 60_000L       // stale auto events are dropped
 
+    // Continue mode (v0.3.8): user says "cholo" -> agent chat keeps going with
+    // a much higher safety cap; "off" halts forwarding. Cap hit is resumable:
+    // saying "cholo" again restarts the cycle from the last agent message.
+    const val MAX_DEPTH_CONTINUE = 200
+    const val MAX_AUTO_PER_CYCLE_CONTINUE = 600
+    const val MAX_PER_AGENT_PER_CYCLE_CONTINUE = 200
+
+    enum class FlowCommand { CONTINUE, STOP, NONE }
+    private val continueWords = setOf("cholo","choluk","cholte","chalao","continue","resume")
+    private val stopWords = setOf("off","stop","tham","thamo","thamaw","bondho","halt")
+
+    /** "cholo"/"off" as the whole message (mentions/punctuation ignored). */
+    fun flowCommand(text: String): FlowCommand {
+        val words = text.lowercase()
+            .replace(Regex("<@[a-z0-9_]+>"), " ")
+            .replace(Regex("@[a-z0-9_]+"), " ")
+            .replace(Regex("[^a-z\\s]"), " ")
+            .trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        if (words.isEmpty() || words.size > 3) return FlowCommand.NONE
+        return when {
+            words.any { it in stopWords } -> FlowCommand.STOP
+            words.any { it in continueWords } -> FlowCommand.CONTINUE
+            else -> FlowCommand.NONE
+        }
+    }
+
     fun originOf(senderId: String): Origin = if (senderId == ME) Origin.USER else Origin.AGENT
 
     /**
@@ -79,11 +105,12 @@ object ConversationEngine {
         nowMs: Long,
         createdAtMs: Long,
         alreadyQueuedOrDone: Boolean,
+        continueMode: Boolean = false,
     ): Decision = when {
         alreadyQueuedOrDone -> Decision.IGNORE          // dedupe
-        depth > MAX_DEPTH -> Decision.IGNORE            // chain too deep
-        autoInCycle >= MAX_AUTO_PER_CYCLE -> Decision.IGNORE
-        autoForAgentInCycle >= MAX_PER_AGENT_PER_CYCLE -> Decision.IGNORE
+        depth > (if (continueMode) MAX_DEPTH_CONTINUE else MAX_DEPTH) -> Decision.IGNORE
+        autoInCycle >= (if (continueMode) MAX_AUTO_PER_CYCLE_CONTINUE else MAX_AUTO_PER_CYCLE) -> Decision.IGNORE
+        autoForAgentInCycle >= (if (continueMode) MAX_PER_AGENT_PER_CYCLE_CONTINUE else MAX_PER_AGENT_PER_CYCLE) -> Decision.IGNORE
         nowMs - createdAtMs > TTL_MS -> Decision.IGNORE // stale event
         lastAutoAtMs > 0 && nowMs - lastAutoAtMs < COOLDOWN_MS -> Decision.WAIT
         else -> Decision.RESPOND

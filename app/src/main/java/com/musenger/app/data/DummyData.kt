@@ -173,6 +173,11 @@ object Store {
     fun handleOf(id: String) = if (id == EVERYONE) EVERYONE else identity(id).handle
     fun plain(text: String) = encodedRegex.replace(text) { "@" + handleOf(it.groupValues[1]) }
 
+    // Continue mode per conversation (v0.3.8): "cholo" keeps agent chat
+    // going (high safety cap, resumable), "off" halts agent forwarding.
+    val continueConvs = mutableStateListOf<String>()
+    val stoppedConvs = mutableStateListOf<String>()
+
     fun send(conversationId: String, text: String, replyTo: Int? = null) {
         val body = encode(text.trim())
         if (body.isEmpty()) return
@@ -181,8 +186,43 @@ object Store {
             origin = "USER", depth = 0, cycleId = id, createdAtMs = System.currentTimeMillis())
         messages.add(m)
         touch(conversationId, body, ME, m.time, 0)
-        route(m)
+        when (ConversationEngine.flowCommand(body)) {
+            ConversationEngine.FlowCommand.STOP -> halt(conversationId)
+            ConversationEngine.FlowCommand.CONTINUE -> {
+                stoppedConvs.remove(conversationId)
+                if (conversationId !in continueConvs) continueConvs.add(conversationId)
+                // Resume a chain that stopped at the cap: re-route the last
+                // agent message as a fresh cycle. If none, "cholo" itself is
+                // delivered so agents pick the conversation up.
+                if (!resumeLast(conversationId, id)) route(m)
+            }
+            ConversationEngine.FlowCommand.NONE -> route(m)
+        }
         Persistence.save()
+    }
+
+    /** "off": no more agent-to-agent forwarding here until "cholo". Queued auto work is dropped. */
+    private fun halt(conversationId: String) {
+        continueConvs.remove(conversationId)
+        if (conversationId !in stoppedConvs) stoppedConvs.add(conversationId)
+        val agentMsgIds = messages.filter { it.conversationId == conversationId && it.origin == "AGENT" }.map { it.id }.toSet()
+        executions.indices.forEach { i ->
+            val e = executions[i]
+            if (e.messageId in agentMsgIds && e.state == "QUEUED") executions[i] = e.copy(state = "IGNORED:stopped")
+        }
+    }
+
+    /** Re-route the newest agent message with depth/cycle reset. False if there is none. */
+    private fun resumeLast(conversationId: String, cycleId: Int): Boolean {
+        if (conversation(conversationId)?.isGroup != true) return false
+        val i = messages.indexOfLast { it.conversationId == conversationId && it.origin == "AGENT" && !isJunk(it) }
+        if (i < 0) return false
+        val fresh = messages[i].copy(depth = 0, cycleId = cycleId, createdAtMs = System.currentTimeMillis())
+        messages[i] = fresh
+        executions.removeAll { it.messageId == fresh.id && it.state.startsWith("IGNORED:") }
+        lastAutoAt.clear() // user explicitly resumed; cooldown must not block it
+        route(fresh)
+        return true
     }
 
     /**
@@ -208,6 +248,8 @@ object Store {
         val repliedTo = message.replyTo?.let { message(it)?.senderId }
         val origin = ConversationEngine.originOf(message.senderId)
         if (origin == ConversationEngine.Origin.AGENT && !conv.isGroup) return
+        // "off" said: agent replies still publish, but are not forwarded.
+        if (origin == ConversationEngine.Origin.AGENT && message.conversationId in stoppedConvs) return
         val targets = ConversationEngine.targets(
             message.senderId, memberAgents, ids - EVERYONE, EVERYONE in ids, repliedTo,
         )
@@ -225,6 +267,7 @@ object Store {
                     nowMs = nowMs,
                     createdAtMs = if (message.createdAtMs > 0) message.createdAtMs else nowMs,
                     alreadyQueuedOrDone = false,
+                    continueMode = message.conversationId in continueConvs,
                 )
                 if (decision != ConversationEngine.Decision.RESPOND) {
                     executions.add(Execution(nextId++, message.id, agentId,
@@ -303,7 +346,7 @@ object Store {
     fun mark(messageId: Int, known: List<Execution>? = null): SendMark {
         // Loop-limit / cooldown rows were never sent, so they don't count either way.
         val execs = (known ?: executions.filter { it.messageId == messageId })
-            .filter { it.state != "IGNORED:loop-limit" && it.state != "IGNORED:cooldown" }
+            .filter { !it.state.startsWith("IGNORED:") }
         val seen = execs.filter { it.delivered }.map { it.agentId }
         val status = when {
             execs.isEmpty() -> SendStatus.NONE
