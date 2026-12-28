@@ -209,3 +209,106 @@ fun SessionLoginScreen(agentId: String) {
         }
     }
 }
+
+/**
+ * Visible group-chat picker (v0.2.14). The hidden session WebView often never
+ * renders the sidebar/chat list, so auto formation cannot find the existing
+ * "group" chat. Here the same per-agent session is shown full-size: the user
+ * taps their "group" side chat once, then Save captures that chat's URL.
+ * After that the engine goes straight to the saved URL, like Mikasa's path.
+ */
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun GroupPickerScreen(agentId: String) {
+    val agent = Store.identity(agentId)
+    val context = LocalContext.current
+    var webView by remember { mutableStateOf<WebView?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var currentUrl by remember { mutableStateOf("") }
+    var saved by remember { mutableStateOf(false) }
+
+    // Hidden engine WebView must not fight the visible one for the session.
+    LaunchedEffect(agentId) { ReplyEngine.release(agentId) }
+
+    BackHandler {
+        val web = webView
+        if (web != null && web.canGoBack()) web.goBack() else Nav.back()
+    }
+
+    Column(Modifier.fillMaxSize()) {
+        TopBar("${agent.name} group chat", "Ekbar select koro · @${agent.handle}") {}
+        Note(
+            "Niche ${agent.name} er Muse khula ache. Chat list theke \"group\" namer side chat ta tap kore kholo, " +
+                "tarpor niche Save chap dao. Ekbar-i lagbe — pore Musenger nijei oi chat e pathabe, main chat e na.",
+            Icons.Outlined.VerifiedUser,
+        )
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        Text(
+            currentUrl.take(90).ifBlank { "Load hocche…" },
+            style = MaterialTheme.typography.bodySmall,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+        )
+        AndroidView(
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            factory = { ctx ->
+                WebView(ctx).also { wv ->
+                    SessionProfile.apply(wv, agentId, context)
+                    wv.setBackgroundColor(Color.WHITE)
+                    wv.settings.apply {
+                        setSupportZoom(true)
+                        builtInZoomControls = true
+                        displayZoomControls = false
+                    }
+                    wv.webViewClient = object : WebViewClient() {
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                            loading = true; currentUrl = url ?: ""
+                        }
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            loading = false; currentUrl = url ?: view?.url ?: ""
+                            if (view != null) SessionProfile.flush(view)
+                        }
+                        @Deprecated("Deprecated in Java")
+                        override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
+                            if (url.isNullOrBlank()) return false
+                            val scheme = Uri.parse(url).scheme?.lowercase()
+                            if (scheme == "https" || scheme == "http") {
+                                currentUrl = url
+                                return false
+                            }
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            }
+                            return true
+                        }
+                    }
+                    wv.loadUrl(ReplyEngine.manualGroupUrl(agentId) ?: SessionProfile.HOME)
+                    webView = wv
+                }
+            },
+            onRelease = { wv ->
+                webView = null
+                wv.stopLoading(); wv.destroy()
+            },
+        )
+        Row(
+            Modifier.padding(12.dp).fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            SoftButton("Chat list / Home", Modifier.weight(1f)) {
+                loading = true
+                webView?.loadUrl(SessionProfile.HOME)
+            }
+            SoftButton(if (saved) "Save hoise ✓" else "Ei chat tai group — Save", Modifier.weight(1f)) {
+                val url = webView?.url ?: currentUrl
+                val result = ReplyEngine.captureGroupUrl(agentId, url)
+                Nav.snack(result)
+                if (result.startsWith("Group chat connect")) {
+                    saved = true
+                    Store.markLoggedIn(agentId)
+                    ReplyEngine.prewarm(agentId)
+                    Nav.back()
+                }
+            }
+        }
+    }
+}

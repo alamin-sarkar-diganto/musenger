@@ -96,6 +96,25 @@ object ReplyEngine {
         webViews[agentId]?.let { wv -> wv.onResume(); wv.loadUrl(url) }
         return "Group chat URL save hoise"
     }
+    fun hasGroupUrl(agentId: String): Boolean = manualGroupUrl(agentId) != null || savedGroupUrl(agentId) != null
+    /**
+     * Visible picker capture (v0.2.14): user opens this account's existing
+     * "group" chat in a full-size visible WebView and taps save once. The
+     * hidden 840px session often never renders the sidebar/chat list, so DOM
+     * search fails there; a visible tap is the reliable one-time formation.
+     * Stored like a manual URL: priority path, never auto-forgotten.
+     */
+    fun captureGroupUrl(agentId: String, raw: String?): String {
+        val url = cleanUrl(raw.orEmpty())
+        if (!url.startsWith("https://muse.ai") && !url.startsWith("http://muse.ai"))
+            return "Group chat kholo age, tarpor save koro"
+        if (!isConcreteChat(url)) return "Eta chat na (home/list page) — 'group' chat ta khule save koro"
+        if (sameUrl(url, knownMainUrl(agentId))) return "Eta main chat — 'group' side chat ta kholo"
+        groupPrefs()?.edit()?.putString(groupKey(agentId) + "_manual", url)?.apply()
+        saveGroupUrl(agentId, url); markGroupNamed(agentId)
+        setGroupStatus(agentId, "group connected: picker diye select kora hoise")
+        return "Group chat connect hoise"
+    }
     fun clearManualGroupUrl(agentId: String) {
         groupPrefs()?.edit()?.remove(groupKey(agentId) + "_manual")?.apply()
         setGroupStatus(agentId, "group: manual URL clear, auto formation try hobe")
@@ -371,7 +390,7 @@ object ReplyEngine {
                 }
                 tries >= 12 -> {
                     if (isConcreteChat(url) && !title.equals("group", true)) recordMainUrl(agentId, url)
-                    done("group fail: chat list e 'group' chat pai nai")
+                    done("group fail: chat list e 'group' pai nai — Agents > profile > Group chat select koro")
                 }
                 tries < 2 -> eval(wv, openSidebarJs) { r ->
                     setGroupStatus(agentId, "group: chat list khultese ($r)")
@@ -621,7 +640,7 @@ object ReplyEngine {
                     job.groupTries++
                     eval(job.web, scrollChatListJs) { later(job, 700) { ensureGroup(job) } }
                 }
-                else -> finish(job, "FAILED:group fail [group-chat-list-e-pai-nai] chat list e 'group' chat pai nai, main chat e pathai nai (tap kore retry)")
+                else -> finish(job, "FAILED:group fail [group-chat-list-e-pai-nai] Agents > profile > Group chat select koro, main chat e pathai nai (tap kore retry)")
             }
         }
     }
@@ -683,7 +702,7 @@ object ReplyEngine {
     private fun tryCandidateUrl(job: Job) {
         // No new chat creation: the existing "group" chat is opened from the
         // chat list only. Not found there = honest failure, never main chat.
-        finish(job, "FAILED:group fail [group-chat-list-e-pai-nai] chat list e 'group' chat pai nai, main chat e pathai nai (tap kore retry)")
+        finish(job, "FAILED:group fail [group-chat-list-e-pai-nai] Agents > profile > Group chat select koro, main chat e pathai nai (tap kore retry)")
     }
 
     private fun verifyCandidate(job: Job, tries: Int) {
@@ -1034,7 +1053,16 @@ object ReplyEngine {
     private val openSidebarJs = """
         (function(){
           $findJs
-          if(groupEls().length>0||newChatEl()) return 'already';
+          // v0.2.14 root-cause fix: a visible new-chat/+ button on the main
+          // page does NOT mean the sidebar/chat list is open. Treating it as
+          // 'already' meant the sidebar was never opened in the hidden
+          // WebView, the chat list never rendered, and every account without
+          // a saved group URL failed [group-chat-list-e-pai-nai]. Only a
+          // visible group row or several visible chat links prove it open.
+          var chatLinks=[].slice.call(document.querySelectorAll('a[href]')).filter(function(a){
+            return shown(a)&&/muse\.ai\/(chat|chats|side-chat|side-chats|c)\//.test(a.href||'');
+          }).length;
+          if(groupEls().length>0||chatLinks>=2) return 'already:'+chatLinks;
           var els=[].slice.call(document.querySelectorAll('button,[role="button"],a'));
           var t=els.filter(function(b){
             if(!shown(b)) return false;

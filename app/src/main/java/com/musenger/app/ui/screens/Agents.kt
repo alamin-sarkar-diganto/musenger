@@ -102,6 +102,13 @@ fun AgentProfileScreen(id: String) {
                     "Auto group formation fail hole: muse.ai te ei account e \"group\" namer side chat khule tar URL copy kore ekhane paste koro. Musenger sudhu oi chat ei pathabe, main chat e na.",
                     color = Muted, fontSize = 13.sp,
                 )
+                GradientButton("Group chat select koro", Modifier.fillMaxWidth()) {
+                    Nav.go(Screen.GroupPicker(id))
+                }
+                Text(
+                    "Ekbar tap kore 'group' chat ta select korlei URL save hoye jabe. URL paste o korte paro niche.",
+                    color = Muted, fontSize = 13.sp,
+                )
                 Field(groupUrl, { groupUrl = it }, "https://muse.ai/chat/...", icon = Icons.Outlined.Link)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     GradientButton("Save group URL", Modifier.weight(1f)) {

@@ -151,6 +151,7 @@ private fun Route(s: Screen) {
         Screen.UserProfile -> UserProfileScreen()
         Screen.Sessions -> SessionsScreen()
         is Screen.SessionLogin -> SessionLoginScreen(s.id)
+        is Screen.GroupPicker -> GroupPickerScreen(s.id)
         is Screen.Details -> DetailsScreen(s.messageId)
         is Screen.Thread -> ThreadScreen(s.rootId)
         Screen.Search -> GlobalSearchScreen()
