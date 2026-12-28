@@ -42,7 +42,7 @@ object Persistence {
         get() = file?.let { f -> runCatching { f.exists() && Vault.sealed(f.readBytes()) }.getOrDefault(false) } ?: false
 
     /** Plain JSON of everything except login cookies and photo files. */
-    fun export(): String = toJson(Snapshot(Store.identities.toList(), Store.sessions.toList(), Store.conversations.toList(), Store.messages.toList(), Store.executions.toList(), Store.peekNextId())).toString(2)
+    fun export(): String = toJson(Snapshot(Store.identities.toList(), Store.sessions.toList(), Store.conversations.toList(), Store.messages.toList(), Store.executions.toList(), Store.peekNextId(), Store.continueConvs.toList(), Store.stoppedConvs.toList())).toString(2)
 
     /** Replaces local data with a backup. On any error the current data is put back. */
     fun import(text: String): Boolean {
