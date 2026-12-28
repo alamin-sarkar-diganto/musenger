@@ -21,6 +21,11 @@ import org.json.JSONObject
  *
  * The session WebViews are attached underneath the app UI. A detached WebView is
  * treated as invisible by the page, which can stall rendering.
+ *
+ * Group formation: every account gets its own side chat named exactly "group".
+ * Musenger messages are routed only into that chat, never the account's main
+ * chat. If the group chat cannot be found/created, the job fails honestly
+ * instead of falling back to the main chat.
  */
 object ReplyEngine {
     private const val TAG = "MusengerPipe"
@@ -34,6 +39,9 @@ object ReplyEngine {
         val startedAt = SystemClock.elapsedRealtime()
         var reloaded = false
         var submitted = false
+        var groupTries = 0
+        var renameTries = 0
+        var groupReady = false
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -42,6 +50,8 @@ object ReplyEngine {
     private var started = false
     private val webViews = mutableMapOf<String, WebView>()
     private val jobs = mutableMapOf<String, Job>()
+    private val ensuringGroup = mutableSetOf<String>()
+    private val rootGroupReady = mutableSetOf<String>()
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -50,6 +60,34 @@ object ReplyEngine {
         recoverInterrupted()
         main.postDelayed({ keepAlive() }, 300_000)
     }
+
+    // ---- "group" side chat per account ----
+    private fun groupPrefs() = appContext?.getSharedPreferences("musenger_group_chat", Context.MODE_PRIVATE)
+    private fun groupKey(agentId: String) = "group_${agentId}_${Store.identity(agentId).sessionNo ?: 0}"
+    private fun savedGroupUrl(agentId: String): String? = groupPrefs()?.getString(groupKey(agentId), null)
+    private fun groupRenamed(agentId: String): Boolean = groupPrefs()?.getBoolean(groupKey(agentId) + "_named", false) ?: false
+    private fun saveGroupUrl(agentId: String, url: String?) {
+        if (url.isNullOrBlank() || !isConcreteChat(url)) return
+        groupPrefs()?.edit()?.putString(groupKey(agentId), cleanUrl(url))?.apply()
+        Log.d(TAG, "$agentId group chat saved")
+    }
+    private fun markGroupNamed(agentId: String) {
+        groupPrefs()?.edit()?.putBoolean(groupKey(agentId) + "_named", true)?.apply()
+    }
+    private fun forgetGroup(agentId: String) {
+        val prefs = groupPrefs() ?: return
+        val e = prefs.edit()
+        prefs.all.keys.filter { it.startsWith("group_${agentId}_") }.forEach { e.remove(it) }
+        e.apply()
+        rootGroupReady.remove(agentId)
+    }
+    private fun cleanUrl(url: String) = url.substringBefore('#').substringBefore('?').trimEnd('/')
+    private fun isConcreteChat(url: String): Boolean {
+        val path = cleanUrl(url).removePrefix("https://muse.ai").removePrefix("http://muse.ai")
+        return path.length > 1 && path != "/chat" && path != "/new"
+    }
+    private fun sameUrl(a: String?, b: String?) =
+        a != null && b != null && cleanUrl(a) == cleanUrl(b)
 
     fun attach(container: ViewGroup) {
         host = container
@@ -136,6 +174,7 @@ object ReplyEngine {
 
     fun clearSession(agentId: String) {
         release(agentId)
+        forgetGroup(agentId)
         SessionProfile.wipe(agentId)
     }
 
@@ -151,8 +190,76 @@ object ReplyEngine {
         if (!Store.connected(agentId) || agentId in jobs) return
         val wv = webViewFor(agentId) ?: return
         wv.onResume()
-        if (wv.url == null) wv.loadUrl(SessionProfile.HOME)
-        else main.postDelayed({ if (agentId !in jobs) wv.onPause() }, 4_000)
+        val saved = savedGroupUrl(agentId)
+        when {
+            wv.url == null -> {
+                wv.loadUrl(saved ?: SessionProfile.HOME)
+                main.postDelayed({ ensureGroupIdle(agentId, 0) }, 2_500)
+            }
+            saved != null && !sameUrl(wv.url, saved) -> {
+                wv.loadUrl(saved)
+                main.postDelayed({ ensureGroupIdle(agentId, 0) }, 2_500)
+            }
+            else -> main.postDelayed({ ensureGroupIdle(agentId, 0) }, 600)
+        }
+    }
+
+    /** On login/session: find or create the "group" side chat, then pause idle. */
+    private fun ensureGroupIdle(agentId: String, tries: Int) {
+        if (agentId in jobs || !Store.connected(agentId)) return
+        if (tries == 0 && !ensuringGroup.add(agentId)) return
+        val wv = webViews[agentId] ?: run { ensuringGroup.remove(agentId); return }
+        fun done() {
+            ensuringGroup.remove(agentId)
+            if (agentId !in jobs) wv.onPause()
+        }
+        eval(wv, probeJs) { res ->
+            if (agentId in jobs) { ensuringGroup.remove(agentId); return@eval }
+            val o = runCatching { JSONObject(res) }.getOrNull()
+            val url = o?.optString("url").orEmpty()
+            val saved = savedGroupUrl(agentId)
+            when {
+                o == null || o.optBoolean("login") -> done()
+                saved != null && sameUrl(url, saved) -> { saveGroupUrl(agentId, url); done() }
+                o.optString("title").equals("group", true) && isConcreteChat(url) -> {
+                    saveGroupUrl(agentId, url); markGroupNamed(agentId); done()
+                }
+                o.optBoolean("groupLink") -> eval(wv, clickGroupJs) {
+                    main.postDelayed({ ensureGroupIdle(agentId, tries + 1) }, 900)
+                }
+                tries >= 6 -> done()
+                else -> eval(wv, clickNewChatJs) { clicked ->
+                    if (clicked == "clicked") {
+                        main.postDelayed({ renameGroupIdle(agentId, 0) }, 900)
+                    } else done()
+                }
+            }
+        }
+    }
+
+    private fun renameGroupIdle(agentId: String, tries: Int) {
+        if (agentId in jobs) { ensuringGroup.remove(agentId); return }
+        val wv = webViews[agentId] ?: run { ensuringGroup.remove(agentId); return }
+        eval(wv, renameJs) { res ->
+            when {
+                res == "done" -> {
+                    markGroupNamed(agentId)
+                    saveGroupUrl(agentId, wv.url)
+                    rootGroupReady.add(agentId)
+                    ensuringGroup.remove(agentId)
+                    if (agentId !in jobs) wv.onPause()
+                }
+                tries < 4 -> main.postDelayed({ renameGroupIdle(agentId, tries + 1) }, 550)
+                else -> {
+                    // Dedicated chat exists even if the rename UI was not found;
+                    // its URL is saved so messages still never touch main chat.
+                    saveGroupUrl(agentId, wv.url)
+                    rootGroupReady.add(agentId)
+                    ensuringGroup.remove(agentId)
+                    if (agentId !in jobs) wv.onPause()
+                }
+            }
+        }
     }
 
     private fun keepAlive() {
@@ -193,16 +300,8 @@ object ReplyEngine {
         val job = Job(exec.id, agentId, msg.conversationId, msg.id, Store.plain(msg.text), wv)
         jobs[agentId] = job
         wv.onResume()
-        stage(job, "start")
-        eval(wv, composerJs) { res ->
-            if (!alive(job)) return@eval
-            if (res == "found") inject(job)
-            else {
-                stage(job, "loading page")
-                wv.loadUrl(SessionProfile.HOME)
-                later(job, 400) { waitForComposer(job, 0) }
-            }
-        }
+        stage(job, "group chat")
+        ensureGroup(job)
     }
 
     private fun alive(job: Job) = jobs[job.agentId] === job
@@ -225,8 +324,10 @@ object ReplyEngine {
         if (!job.reloaded) {
             job.reloaded = true
             stage(job, "retrying")
-            job.web.loadUrl(SessionProfile.HOME)
-            later(job, 400) { waitForComposer(job, 0) }
+            job.groupReady = false
+            job.groupTries = 0
+            job.web.loadUrl(savedGroupUrl(job.agentId) ?: SessionProfile.HOME)
+            later(job, 600) { ensureGroup(job) }
         } else finish(job, "FAILED:$reason (tap kore retry)")
     }
 
@@ -250,6 +351,98 @@ object ReplyEngine {
             cb(runCatching {
                 if (raw == null || raw == "null") "" else JSONObject("{\"v\":$raw}").optString("v")
             }.getOrDefault(""))
+        }
+    }
+
+    /**
+     * Gate before any inject: the session must be sitting in this account's
+     * "group" side chat. No group chat = honest failure, never main chat.
+     */
+    private fun ensureGroup(job: Job) {
+        if (!alive(job)) return
+        eval(job.web, probeJs) { res ->
+            if (!alive(job)) return@eval
+            val o = runCatching { JSONObject(res) }.getOrNull()
+            val url = o?.optString("url").orEmpty().ifEmpty { job.web.url.orEmpty() }
+            val saved = savedGroupUrl(job.agentId)
+            val composer = o?.optBoolean("composer") ?: false
+            when {
+                o != null && o.optBoolean("login") && job.groupTries >= 8 ->
+                    finish(job, "FAILED:login expired, abar login koro")
+                saved != null && sameUrl(url, saved) -> {
+                    job.groupReady = true
+                    if (composer) inject(job) else waitForComposer(job, 0)
+                }
+                o?.optString("title").equals("group", true) && isConcreteChat(url) -> {
+                    saveGroupUrl(job.agentId, url); markGroupNamed(job.agentId)
+                    job.groupReady = true
+                    if (composer) inject(job) else waitForComposer(job, 0)
+                }
+                saved != null && job.groupTries < 10 -> {
+                    stage(job, "group chat khultese")
+                    if (!sameUrl(job.web.url, saved)) job.web.loadUrl(saved)
+                    job.groupTries++
+                    later(job, 700) { ensureGroup(job) }
+                }
+                saved != null -> {
+                    // Saved group chat is gone; forget it and create a fresh one.
+                    forgetGroup(job.agentId)
+                    job.groupTries = 0
+                    ensureGroup(job)
+                }
+                job.agentId in rootGroupReady && composer -> {
+                    job.groupReady = true
+                    inject(job)
+                }
+                o?.optBoolean("groupLink") == true && job.groupTries < 6 -> {
+                    stage(job, "group chat khultese")
+                    job.groupTries++
+                    eval(job.web, clickGroupJs) { later(job, 900) { ensureGroup(job) } }
+                }
+                job.groupTries >= 12 ->
+                    finish(job, "FAILED:group chat khula gelo na, main chat e pathai nai (tap kore retry)")
+                else -> {
+                    stage(job, "group chat banaitese")
+                    job.groupTries++
+                    eval(job.web, clickNewChatJs) { clicked ->
+                        if (!alive(job)) return@eval
+                        if (clicked == "clicked") later(job, 900) { renameGroup(job) }
+                        else if (job.groupTries < 4) {
+                            if (job.web.url == null) job.web.loadUrl(SessionProfile.HOME)
+                            later(job, 900) { ensureGroup(job) }
+                        } else finish(job, "FAILED:group chat khula gelo na, main chat e pathai nai (tap kore retry)")
+                    }
+                }
+            }
+        }
+    }
+
+    private fun renameGroup(job: Job) {
+        if (!alive(job)) return
+        eval(job.web, renameJs) { res ->
+            if (!alive(job)) return@eval
+            when {
+                res == "done" -> {
+                    markGroupNamed(job.agentId)
+                    saveGroupUrl(job.agentId, job.web.url)
+                    rootGroupReady.add(job.agentId)
+                    job.groupReady = true
+                    waitForComposer(job, 0)
+                }
+                job.renameTries < 4 -> {
+                    job.renameTries++
+                    later(job, 550) { renameGroup(job) }
+                }
+                else -> {
+                    // Rename UI not found: still a dedicated chat, URL saved,
+                    // messages stay out of main chat. Name is retried after reply.
+                    saveGroupUrl(job.agentId, job.web.url)
+                    rootGroupReady.add(job.agentId)
+                    job.groupReady = true
+                    stage(job, "group chat ready (rename baki)")
+                    waitForComposer(job, 0)
+                }
+            }
         }
     }
 
@@ -298,6 +491,7 @@ object ReplyEngine {
             if (!alive(job)) return@eval
             when {
                 res != "yes" -> {
+                    saveGroupUrl(job.agentId, job.web.url)
                     setState(job.execId, "SENT_WAITING_REPLY")
                     later(job, POLL_MS) { pollReply(job, SystemClock.elapsedRealtime(), "", 0) }
                 }
@@ -322,8 +516,17 @@ object ReplyEngine {
             val done = (same >= 5 && !streaming) || same >= 32
             when {
                 done -> {
+                    saveGroupUrl(job.agentId, job.web.url)
                     Store.addAgentReply(job.agentId, job.conversationId, job.messageId, text)
                     finish(job, "REPLIED")
+                    if (!groupRenamed(job.agentId)) {
+                        main.postDelayed({
+                            if (job.agentId !in jobs) {
+                                job.web.onResume()
+                                if (ensuringGroup.add(job.agentId)) renameGroupIdle(job.agentId, 0)
+                            }
+                        }, 800)
+                    }
                 }
                 SystemClock.elapsedRealtime() - since >= REPLY_TIMEOUT_MS -> {
                     if (text.isNotEmpty()) {
@@ -351,6 +554,106 @@ object ReplyEngine {
         }
         function norm(s){return (s||'').replace(/\s+/g,' ').trim();}
         function typed(c){return norm(c.tagName==='TEXTAREA'||c.tagName==='INPUT'?c.value:c.innerText);}
+    """.trimIndent()
+
+
+    private val probeJs = """
+        (function(){
+          $findJs
+          var body=(document.body?document.body.innerText:'');
+          var title='';
+          var h=document.querySelector('h1,[data-testid*="title"],[class*="chat-title"],[class*="conversation-title"]');
+          if(h) title=norm(h.innerText||h.textContent||'');
+          if(!title) title=norm((document.title||'').replace(/\s*[-|].*$/,''));
+          var groupLink=[].slice.call(document.querySelectorAll('a,button,[role="button"],[role="listitem"],li')).some(function(e){
+            return shown(e)&&norm(e.innerText||e.textContent||'').toLowerCase()==='group';
+          });
+          return JSON.stringify({
+            url: location.href, title: title, groupLink: groupLink,
+            composer: !!composer(),
+            login: !composer() && /log ?in|sign ?in|continue with/i.test(body)
+          });
+        })()
+    """.trimIndent()
+
+    private val clickGroupJs = """
+        (function(){
+          $findJs
+          var els=[].slice.call(document.querySelectorAll('a,button,[role="button"],[role="listitem"],li'));
+          var t=els.filter(function(e){return shown(e)&&norm(e.innerText||e.textContent||'').toLowerCase()==='group';})[0];
+          if(!t) return 'none';
+          (t.closest('a,button,[role="button"]')||t).click();
+          return 'clicked';
+        })()
+    """.trimIndent()
+
+    private val clickNewChatJs = """
+        (function(){
+          $findJs
+          var els=[].slice.call(document.querySelectorAll('a,button,[role="button"]'));
+          var t=els.filter(function(e){
+            if(!shown(e)||e.disabled) return false;
+            var s=((e.getAttribute('aria-label')||'')+' '+(e.title||'')+' '+(e.getAttribute('data-testid')||'')+' '+norm(e.innerText||'')).toLowerCase();
+            return /(new chat|new conversation|start new|create new chat|new side chat|side chat)/.test(s)
+              && !/send|search|settings|group info/.test(s);
+          }).sort(function(a,b){return a.getBoundingClientRect().top-b.getBoundingClientRect().top;})[0];
+          if(!t) return 'none';
+          t.click();
+          return 'clicked';
+        })()
+    """.trimIndent()
+
+    /**
+     * One rename step per call; Kotlin retries while menus render.
+     * Returns done / menu / none. Never touches the message composer.
+     */
+    private val renameJs = """
+        (function(){
+          $findJs
+          var name='group';
+          if(!composer()&&/log ?in|sign ?in|continue with/i.test(document.body?document.body.innerText:'')) return 'none';
+          function label(e){return ((e.getAttribute('aria-label')||'')+' '+(e.title||'')+' '+(e.getAttribute('data-testid')||'')+' '+norm(e.innerText||'')).toLowerCase();}
+          // 1) rename input already open
+          var inputs=[].slice.call(document.querySelectorAll('input[type="text"],input:not([type])')).filter(function(e){
+            var hint=((e.getAttribute('placeholder')||'')+' '+(e.getAttribute('aria-label')||'')).toLowerCase();
+            return shown(e)&&hint.indexOf('search')<0&&hint.indexOf('message')<0;
+          });
+          var input=inputs.filter(function(e){
+            var hint=((e.getAttribute('placeholder')||'')+' '+(e.getAttribute('aria-label')||'')+' '+(e.name||'')).toLowerCase();
+            return /title|name|rename|chat/.test(hint)||inputs.length===1;
+          })[0];
+          if(input){
+            input.focus();
+            var proto=HTMLInputElement.prototype;
+            Object.getOwnPropertyDescriptor(proto,'value').set.call(input,name);
+            input.dispatchEvent(new Event('input',{bubbles:true}));
+            input.dispatchEvent(new Event('change',{bubbles:true}));
+            var save=[].slice.call(document.querySelectorAll('button,[role="button"]')).filter(function(b){
+              return shown(b)&&/^(save|rename|done|ok|confirm)$/i.test(norm(b.innerText||b.getAttribute('aria-label')||''));
+            })[0];
+            if(save) save.click();
+            else ['keydown','keyup'].forEach(function(t){
+              input.dispatchEvent(new KeyboardEvent(t,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));
+            });
+            return 'done';
+          }
+          // 2) rename item in an open menu
+          var item=[].slice.call(document.querySelectorAll('button,[role="menuitem"],[role="button"],li,a')).filter(function(e){
+            return shown(e)&&/(rename|edit title|change title)/.test(label(e));
+          })[0];
+          if(item){ item.click(); return 'menu'; }
+          // 3) editable title in the header
+          var h=document.querySelector('h1,[data-testid*="title"],[class*="chat-title"],[class*="conversation-title"]');
+          if(h&&shown(h)){ h.click(); return 'menu'; }
+          // 4) header overflow menu
+          var more=[].slice.call(document.querySelectorAll('button,[role="button"]')).filter(function(b){
+            var r=b.getBoundingClientRect();
+            return shown(b)&&r.top<160&&/(more|options|menu|\.\.\.|⋮|…)/.test(label(b))
+              && !/sidebar|navigation|search|send|attach/.test(label(b));
+          })[0];
+          if(more){ more.click(); return 'menu'; }
+          return 'none';
+        })()
     """.trimIndent()
 
     private val composerJs = """
