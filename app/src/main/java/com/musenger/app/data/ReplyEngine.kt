@@ -25,7 +25,7 @@ import org.json.JSONObject
 object ReplyEngine {
     private const val TAG = "MusengerPipe"
     private const val REPLY_TIMEOUT_MS = 180_000L
-    private const val POLL_MS = 500L
+    private const val POLL_MS = 650L
 
     private class Job(
         val execId: Int, val agentId: String, val conversationId: String,
@@ -48,13 +48,16 @@ object ReplyEngine {
         if (started) return
         started = true
         recoverInterrupted()
-        main.postDelayed({ keepAlive() }, 60_000)
+        main.postDelayed({ keepAlive() }, 300_000)
     }
 
     fun attach(container: ViewGroup) {
         host = container
         webViews.values.forEach { addToHost(it) }
-        Store.agents.filter { Store.connected(it.id) }.forEach { prewarm(it.id) }
+        // Stagger session loads: four muse.ai pages booting at once froze the UI.
+        Store.agents.filter { Store.connected(it.id) }.forEachIndexed { i, a ->
+            main.postDelayed({ prewarm(a.id) }, 600L + i * 900L)
+        }
         processAll()
     }
 
@@ -81,7 +84,8 @@ object ReplyEngine {
         val h = host ?: return
         if (wv.parent === h) return
         (wv.parent as? ViewGroup)?.removeView(wv)
-        h.addView(wv, 0, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // Small render surface: full-screen hidden pages were the biggest GPU/CPU cost.
+        h.addView(wv, 0, ViewGroup.LayoutParams(540, 960))
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -97,7 +101,11 @@ object ReplyEngine {
             wv.isFocusable = false
             wv.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             wv.webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView, url: String?) = SessionProfile.flush(view)
+                override fun onPageFinished(view: WebView, url: String?) {
+                    SessionProfile.flush(view)
+                    // Idle sessions pause their JS timers instead of competing with the UI.
+                    main.postDelayed({ if (agentId !in jobs) view.onPause() }, 4_000)
+                }
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val scheme = request.url.scheme?.lowercase()
@@ -142,21 +150,19 @@ object ReplyEngine {
     fun prewarm(agentId: String) {
         if (!Store.connected(agentId) || agentId in jobs) return
         val wv = webViewFor(agentId) ?: return
+        wv.onResume()
         if (wv.url == null) wv.loadUrl(SessionProfile.HOME)
+        else main.postDelayed({ if (agentId !in jobs) wv.onPause() }, 4_000)
     }
 
     private fun keepAlive() {
         if (host != null) {
-            Store.agents.filter { Store.connected(it.id) && it.id !in jobs }.forEach { a ->
-                val wv = webViews[a.id]
-                if (wv == null) prewarm(a.id)
-                else if (wv.progress == 100) eval(wv, composerJs) { res ->
-                    if (res == "none" && a.id !in jobs && webViews[a.id] === wv) wv.loadUrl(SessionProfile.HOME)
-                }
-            }
+            // No periodic page scans: only revive a missing session, then drain queues.
+            Store.agents.filter { Store.connected(it.id) && it.id !in jobs && webViews[it.id] == null }
+                .forEachIndexed { i, a -> main.postDelayed({ prewarm(a.id) }, i * 900L) }
             processAll()
         }
-        main.postDelayed({ keepAlive() }, 60_000)
+        main.postDelayed({ keepAlive() }, 300_000)
     }
 
     fun retry(messageId: Int) {
@@ -186,6 +192,7 @@ object ReplyEngine {
         val wv = webViewFor(agentId) ?: return // stays queued until the UI is attached
         val job = Job(exec.id, agentId, msg.conversationId, msg.id, Store.plain(msg.text), wv)
         jobs[agentId] = job
+        wv.onResume()
         stage(job, "start")
         eval(wv, composerJs) { res ->
             if (!alive(job)) return@eval
@@ -193,7 +200,7 @@ object ReplyEngine {
             else {
                 stage(job, "loading page")
                 wv.loadUrl(SessionProfile.HOME)
-                later(job, 800) { waitForComposer(job, 0) }
+                later(job, 400) { waitForComposer(job, 0) }
             }
         }
     }
@@ -208,6 +215,8 @@ object ReplyEngine {
         if (!alive(job)) return
         setState(job.execId, state)
         jobs.remove(job.agentId)
+        val queued = Store.executions.any { it.agentId == job.agentId && it.state == "QUEUED" }
+        if (!queued) job.web.onPause()
         main.post { process(job.agentId) }
     }
 
@@ -217,7 +226,7 @@ object ReplyEngine {
             job.reloaded = true
             stage(job, "retrying")
             job.web.loadUrl(SessionProfile.HOME)
-            later(job, 800) { waitForComposer(job, 0) }
+            later(job, 400) { waitForComposer(job, 0) }
         } else finish(job, "FAILED:$reason (tap kore retry)")
     }
 
@@ -250,10 +259,10 @@ object ReplyEngine {
             when {
                 res == "found" -> inject(job)
                 res == "login" && tries >= 10 -> finish(job, "FAILED:login expired, abar login koro")
-                tries >= 40 -> failOrReload(job, "chat box pai nai")
+                tries >= 45 -> failOrReload(job, "chat box pai nai")
                 else -> {
                     if (tries % 5 == 0) stage(job, "waiting composer")
-                    later(job, 600) { waitForComposer(job, tries + 1) }
+                    later(job, 400) { waitForComposer(job, tries + 1) }
                 }
             }
         }
@@ -263,7 +272,7 @@ object ReplyEngine {
         stage(job, "writing")
         eval(job.web, fillJs(job.text)) { res ->
             if (!alive(job)) return@eval
-            if (res == "filled") later(job, 250) { submit(job, 0) }
+            if (res == "filled") later(job, 120) { submit(job, 0) }
             else failOrReload(job, "lekha boshano gelo na")
         }
     }
@@ -275,9 +284,9 @@ object ReplyEngine {
                 "clicked", "enter" -> {
                     job.submitted = true
                     stage(job, "submitting")
-                    later(job, 600) { confirmSent(job, 0) }
+                    later(job, 350) { confirmSent(job, 0) }
                 }
-                "wait" -> later(job, 250) { submit(job, tries + 1) }
+                "wait" -> later(job, 180) { submit(job, tries + 1) }
                 else -> failOrReload(job, "send button pai nai")
             }
         }
@@ -309,8 +318,8 @@ object ReplyEngine {
             val text = obj?.optString("text")?.trim().orEmpty()
             val streaming = obj?.optBoolean("stop") ?: false
             val same = if (text.isNotEmpty() && text == last) stable + 1 else 0
-            // ~3s unchanged; ~20s if a "stop" button never goes away.
-            val done = (same >= 6 && !streaming) || same >= 40
+            // ~3s unchanged; ~21s if a "stop" button never goes away.
+            val done = (same >= 5 && !streaming) || same >= 32
             when {
                 done -> {
                     Store.addAgentReply(job.agentId, job.conversationId, job.messageId, text)

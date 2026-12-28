@@ -40,9 +40,9 @@ fun Avatar(id: String, size: Dp = 44.dp, modifier: Modifier = Modifier) {
     val res = who.avatar
     val photo = who.photo?.let { Photos.load(it) }
     if (photo != null) {
-        Image(photo.asImageBitmap(), who.name, modifier.size(size).clip(CircleShape), contentScale = ContentScale.Crop)
+        Image(photo.asImageBitmap(), who.name, modifier.size(size).clip(CircleShape).border(1.dp, Line.copy(alpha = 0.8f), CircleShape), contentScale = ContentScale.Crop)
     } else if (res != null) {
-        Image(painterResource(res), who.name, modifier.size(size).clip(CircleShape).background(Color.White), contentScale = ContentScale.Crop)
+        Image(painterResource(res), who.name, modifier.size(size).clip(CircleShape).border(1.dp, Line.copy(alpha = 0.8f), CircleShape), contentScale = ContentScale.Crop)
     } else {
         Letter(who.name, size, modifier)
     }
@@ -50,8 +50,8 @@ fun Avatar(id: String, size: Dp = 44.dp, modifier: Modifier = Modifier) {
 
 @Composable
 fun Letter(name: String, size: Dp = 44.dp, modifier: Modifier = Modifier) {
-    Box(modifier.size(size).clip(CircleShape).background(Teal), contentAlignment = Alignment.Center) {
-        Text(name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.36f).sp)
+    Box(modifier.size(size).clip(CircleShape).background(Card2).border(1.dp, Line, CircleShape), contentAlignment = Alignment.Center) {
+        Text(name.take(1).uppercase(), color = Mention, fontWeight = FontWeight.Bold, fontSize = (size.value * 0.36f).sp)
     }
 }
 
@@ -63,8 +63,8 @@ fun TopBar(
     onTitle: (() -> Unit)? = null,
     actions: @Composable RowScope.() -> Unit = {},
 ) {
-    Column {
-        Row(Modifier.fillMaxWidth().heightIn(min = 68.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Column(Modifier.background(Surface1.copy(alpha = 0.94f))) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 66.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             IconAction(Icons.AutoMirrored.Outlined.ArrowBack, "Back") { Nav.back() }
             Spacer(Modifier.width(4.dp))
             Row(
@@ -73,13 +73,13 @@ fun TopBar(
             ) {
                 if (leading != null) { leading(); Spacer(Modifier.width(12.dp)) }
                 Column {
-                    Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(title, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (subtitle != null) Text(subtitle, fontSize = 12.sp, color = Muted, maxLines = 1)
                 }
             }
             actions()
         }
-        HorizontalDivider(color = Line)
+        HorizontalDivider(color = Line.copy(alpha = 0.6f))
     }
 }
 
@@ -95,7 +95,7 @@ fun GradientButton(
     brush: Brush = Accent,
     onClick: () -> Unit,
 ) {
-    Box(modifier.height(50.dp).clip(CircleShape).background(brush).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+    Box(modifier.height(50.dp).clip(RoundedCornerShape(16.dp)).background(brush).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
         Text(text, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
     }
 }
@@ -103,7 +103,7 @@ fun GradientButton(
 @Composable
 fun SoftButton(text: String, modifier: Modifier = Modifier.fillMaxWidth(), color: Color = Fg, onClick: () -> Unit) {
     Box(
-        modifier.height(50.dp).clip(CircleShape).background(Card2).border(1.dp, Line, CircleShape).clickable(onClick = onClick),
+        modifier.height(50.dp).clip(RoundedCornerShape(16.dp)).background(Card1).border(1.dp, Line.copy(alpha = 0.7f), RoundedCornerShape(16.dp)).clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) { Text(text, fontWeight = FontWeight.Bold, fontSize = 15.sp, color = color) }
 }
@@ -134,7 +134,7 @@ fun Field(
         modifier = modifier,
         decorationBox = { inner ->
             Row(
-                Modifier.clip(RoundedCornerShape(round)).background(Card1).border(1.dp, Line, RoundedCornerShape(round))
+                Modifier.clip(RoundedCornerShape(round)).background(Card1.copy(alpha = 0.85f)).border(1.dp, Line.copy(alpha = 0.65f), RoundedCornerShape(round))
                     .heightIn(min = 46.dp).padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -150,13 +150,17 @@ fun Field(
 
 @Composable
 fun Segments(options: List<String>, selected: Int, modifier: Modifier = Modifier, onSelect: (Int) -> Unit) {
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(
+        modifier.fillMaxWidth().clip(CircleShape).background(Card1.copy(alpha = 0.8f))
+            .border(1.dp, Line.copy(alpha = 0.6f), CircleShape).padding(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
         options.forEachIndexed { i, label ->
             Box(
-                Modifier.weight(1f).height(38.dp).clip(CircleShape)
-                    .background(if (i == selected) Accent else SolidColor(Card2)).clickable { onSelect(i) },
+                Modifier.weight(1f).height(36.dp).clip(CircleShape)
+                    .background(if (i == selected) SolidColor(Purple) else SolidColor(Color.Transparent)).clickable { onSelect(i) },
                 contentAlignment = Alignment.Center,
-            ) { Text(label, fontSize = 13.sp, fontWeight = FontWeight.Bold, color = if (i == selected) Color.White else Muted) }
+            ) { Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = if (i == selected) Color.White else Muted) }
         }
     }
 }
@@ -169,7 +173,7 @@ fun Section(text: String) {
 @Composable
 fun Panel(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Card1).border(1.dp, Line, RoundedCornerShape(18.dp)).padding(vertical = 4.dp),
+        modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Card1.copy(alpha = 0.72f)).border(1.dp, Line.copy(alpha = 0.6f), RoundedCornerShape(20.dp)).padding(vertical = 4.dp),
         content = content,
     )
 }
@@ -229,13 +233,13 @@ fun PersonRow(
     trailing: @Composable () -> Unit = {},
 ) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Card1).clickable(onClick = onClick).padding(10.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading()
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1)
+            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, maxLines = 1)
             Text(subtitle, color = Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         trailing()
@@ -276,14 +280,19 @@ fun BottomNav(current: Screen) {
         Triple(Screen.Settings as Screen, "Settings", Icons.Outlined.Tune),
     )
     Row(
-        Modifier.padding(horizontal = 10.dp, vertical = 8.dp).fillMaxWidth().clip(CircleShape).background(Card1)
-            .border(1.dp, Line, CircleShape).padding(vertical = 6.dp),
+        Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth().clip(CircleShape).background(Surface1.copy(alpha = 0.96f))
+            .border(1.dp, Line.copy(alpha = 0.7f), CircleShape).padding(6.dp),
     ) {
         items.forEach { (screen, label, icon) ->
-            val color = if (screen == current) Mention else Muted
-            Column(Modifier.weight(1f).clickable { Nav.tab(screen) }, horizontalAlignment = Alignment.CenterHorizontally) {
-                Icon(icon, label, tint = color)
-                Text(label, fontSize = 11.sp, color = color, fontWeight = FontWeight.Bold)
+            val color = if (screen == current) Color.White else Muted
+            Column(
+                Modifier.weight(1f).clip(CircleShape)
+                    .background(if (screen == current) Purple else Color.Transparent)
+                    .clickable { Nav.tab(screen) }.padding(vertical = 7.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Icon(icon, label, tint = color, modifier = Modifier.size(21.dp))
+                Text(label, fontSize = 11.sp, color = color, fontWeight = FontWeight.SemiBold)
             }
         }
     }

@@ -1,6 +1,5 @@
 package com.musenger.app.ui.screens
 
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
@@ -18,6 +17,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -41,9 +41,12 @@ import com.musenger.app.ui.theme.*
 import kotlin.math.roundToInt
 
 /** Only ids that exist in the local registry are highlighted. */
+private val mentionRegex = Regex("<@([a-z0-9_]+)>")
+private val mentionQueryRegex = Regex("(?:^|[\\s(])@([A-Za-z0-9_]*)$")
+
 fun rich(text: String, onOwn: Boolean = false, accent: Color = Mention): AnnotatedString = buildAnnotatedString {
     var last = 0
-    for (m in Regex("<@([a-z0-9_]+)>").findAll(text)) {
+    for (m in mentionRegex.findAll(text)) {
         append(text.substring(last, m.range.first))
         val bg = if (onOwn) Color.White.copy(alpha = 0.25f) else accent.copy(alpha = 0.28f)
         val fg = if (onOwn) Color.White else accent
@@ -67,6 +70,7 @@ fun Bubble(
     showName: Boolean = true,
     highlighted: Boolean = false,
     theme: GroupTheme = GroupThemes[0],
+    delivery: String? = null,
     onTap: () -> Unit = {},
     onHold: () -> Unit = {},
     onSwipeReply: () -> Unit = {},
@@ -77,22 +81,21 @@ fun Bubble(
     val haptics = LocalHapticFeedback.current
     val threshold = with(density) { 64.dp.toPx() }
     val maxDrag = with(density) { 96.dp.toPx() }
-    var drag by remember(m.id) { mutableStateOf(0f) }
+    var drag by remember(m.id) { mutableFloatStateOf(0f) }
     var armed by remember(m.id) { mutableStateOf(false) }
-    val shown by animateFloatAsState(drag, label = "swipeReply")
+    // Drag is read in the draw phase (graphicsLayer) so swiping never recomposes the bubble.
     Box(Modifier.fillMaxWidth()) {
-        if (shown > 8f) {
-            Box(
-                Modifier.align(Alignment.CenterStart).padding(start = 8.dp).size(34.dp)
-                    .clip(CircleShape).background(theme.accent.copy(alpha = if (armed) 0.9f else 0.35f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.AutoMirrored.Outlined.Reply, "Reply", tint = Color.White, modifier = Modifier.size(18.dp))
-            }
+        Box(
+            Modifier.align(Alignment.CenterStart).padding(start = 8.dp).size(34.dp)
+                .graphicsLayer { alpha = (drag / threshold).coerceIn(0f, 1f) }
+                .clip(CircleShape).background(theme.accent.copy(alpha = if (armed) 0.95f else 0.4f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.AutoMirrored.Outlined.Reply, "Reply", tint = Color.White, modifier = Modifier.size(18.dp))
         }
         Row(
             Modifier.fillMaxWidth()
-                .offset { IntOffset(shown.roundToInt(), 0) }
+                .graphicsLayer { translationX = drag }
                 .background(if (highlighted) theme.accent.copy(alpha = 0.14f) else Color.Transparent)
                 .pointerInput(m.id) {
                     detectHorizontalDragGestures(
@@ -113,20 +116,21 @@ fun Bubble(
             verticalAlignment = Alignment.Bottom,
         ) {
             if (!own) { Avatar(m.senderId, 30.dp); Spacer(Modifier.width(6.dp)) }
-            val shape = RoundedCornerShape(18.dp, 18.dp, if (own) 4.dp else 18.dp, if (own) 18.dp else 4.dp)
+            val shape = RoundedCornerShape(20.dp, 20.dp, if (own) 6.dp else 20.dp, if (own) 20.dp else 6.dp)
             Column(
-                Modifier.widthIn(max = 280.dp).width(IntrinsicSize.Max).clip(shape)
+                Modifier.widthIn(max = 300.dp).clip(shape)
                     .background(if (own) theme.ownBubble else SolidColor(theme.incoming))
+                    .then(if (own) Modifier else Modifier.border(1.dp, Line.copy(alpha = 0.55f), shape))
                     .combinedClickable(onClick = onTap, onLongClick = onHold)
-                    .padding(horizontal = 12.dp, vertical = if (AppPrefs.compact) 5.dp else 9.dp),
+                    .padding(horizontal = 13.dp, vertical = if (AppPrefs.compact) 6.dp else 10.dp),
             ) {
                 if (!own && showName) Text(Store.identity(m.senderId).name, color = theme.accent, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 m.replyTo?.let { Store.message(it) }?.let { q ->
                     Row(
                         Modifier.padding(vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(8.dp))
-                            .background(ink.copy(alpha = 0.10f)).height(IntrinsicSize.Min),
+                            .background(ink.copy(alpha = 0.10f)),
                     ) {
-                        Box(Modifier.width(3.dp).fillMaxHeight().background(if (own) Color.White else theme.accent))
+                        Box(Modifier.width(3.dp).height(34.dp).background(if (own) Color.White else theme.accent))
                         Text(
                             Store.identity(q.senderId).name + " · " + Store.plain(q.text),
                             fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -134,9 +138,10 @@ fun Bubble(
                         )
                     }
                 }
-                Text(rich(m.text, own, theme.accent), color = ink, fontSize = 15.sp, lineHeight = 21.sp)
+                val body = remember(m.text, own, theme.accent) { rich(m.text, own, theme.accent) }
+                Text(body, color = ink, fontSize = 15.sp, lineHeight = 21.sp)
                 Text(
-                    if (own) Store.deliveryLabel(m.id) ?: m.time else m.time,
+                    if (own) delivery ?: Store.deliveryLabel(m.id) ?: m.time else m.time,
                     fontSize = 11.sp, color = ink.copy(alpha = 0.6f),
                     modifier = Modifier.align(Alignment.End).clickable { if (own) com.musenger.app.data.ReplyEngine.retry(m.id) },
                 )
@@ -147,7 +152,7 @@ fun Bubble(
 
 /** Trailing @token at the end of the draft, e.g. "hi @re" -> "re", "hi @" -> "". Null when not mentioning. */
 fun mentionQuery(draft: String): String? =
-    Regex("(?:^|[\\s(])@([A-Za-z0-9_]*)$").find(draft)?.groupValues?.get(1)
+    mentionQueryRegex.find(draft)?.groupValues?.get(1)
 
 @Composable
 fun MentionSuggestions(
@@ -210,13 +215,23 @@ fun Composer(
     theme: GroupTheme = GroupThemes[0],
     onSend: () -> Unit,
 ) {
-    HorizontalDivider(color = Line)
-    Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.padding(horizontal = 10.dp, vertical = 8.dp).clip(RoundedCornerShape(28.dp))
+            .background(Surface1.copy(alpha = 0.92f)).border(1.dp, Line.copy(alpha = 0.7f), RoundedCornerShape(28.dp))
+            .padding(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         IconAction(Icons.Outlined.AttachFile, "Attach", Muted) { Nav.snack("Attachments are not available yet") }
         Field(value, onValue, placeholder, Modifier.weight(1f), round = 24.dp)
-        Spacer(Modifier.width(8.dp))
-        Box(Modifier.size(46.dp).clip(CircleShape).background(theme.ownBubble).clickable(onClick = onSend), contentAlignment = Alignment.Center) {
-            Icon(Icons.AutoMirrored.Outlined.Send, "Send", tint = Color.White)
+        Spacer(Modifier.width(6.dp))
+        val ready = value.isNotBlank()
+        Box(
+            Modifier.size(44.dp).clip(CircleShape)
+                .background(if (ready) theme.ownBubble else SolidColor(Card2))
+                .clickable(enabled = ready, onClick = onSend),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.AutoMirrored.Outlined.Send, "Send", tint = if (ready) Color.White else Muted, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -226,10 +241,11 @@ fun ChatScreen(id: String, highlight: Int?) {
     val c = Store.conversation(id)
     if (c == null) { LaunchedEffect(Unit) { Nav.back() }; return }
     val theme = groupTheme(c.themeId)
-    var draft by rememberSaveable { mutableStateOf("") }
     var menu by remember { mutableStateOf<Message?>(null) }
     var replyTo by remember { mutableStateOf<Message?>(null) }
-    val list = Store.messages.filter { it.conversationId == id }
+    // Derived so typing / unrelated state never re-filters or recomposes the list.
+    val list by remember(id) { derivedStateOf { Store.messages.filter { it.conversationId == id } } }
+    val labels by remember { derivedStateOf { Store.executions.groupBy { it.messageId } } }
     val state = rememberLazyListState()
     var jumped by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(list.size) {
@@ -255,30 +271,29 @@ fun ChatScreen(id: String, highlight: Int?) {
         LazyColumn(
             state = state,
             modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(10.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(if (AppPrefs.compact) 4.dp else 10.dp),
         ) {
-            itemsIndexed(list, key = { _, m -> m.id }) { _, m ->
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Bubble(
-                        m, highlighted = m.id == highlight, theme = theme,
-                        onHold = { menu = m },
-                        onSwipeReply = { replyTo = m },
-                    )
-                }
+            itemsIndexed(list, key = { _, m -> m.id }, contentType = { _, m -> m.senderId == ME }) { _, m ->
+                Bubble(
+                    m, highlighted = m.id == highlight, theme = theme,
+                    delivery = if (m.senderId == ME) Store.deliveryLabel(m.id, labels[m.id]) else null,
+                    onHold = { menu = m },
+                    onSwipeReply = { replyTo = m },
+                )
             }
-            item {
+            item(key = "hint", contentType = "hint") {
                 Centered("Swipe a message right to reply · Type @ to mention")
             }
         }
-        MentionSuggestions(draft, c.memberIds, theme) { draft = it }
-        replyTo?.let { target -> ReplyBar(target, theme) { replyTo = null } }
-        Composer(draft, { draft = it }, "Message " + if (c.isGroup) c.title else "@${Store.identity(other).handle}", theme) {
-            if (draft.isNotBlank()) {
-                Store.send(id, draft, replyTo?.id)
-                draft = ""
-                replyTo = null
-            }
+        // Draft state lives here only: each keystroke recomposes this section, not the chat.
+        ChatComposerSection(
+            memberIds = c.memberIds, theme = theme, replyTo = replyTo,
+            placeholder = "Message " + if (c.isGroup) c.title else "@${Store.identity(other).handle}",
+            onCancelReply = { replyTo = null },
+        ) { text ->
+            Store.send(id, text, replyTo?.id)
+            replyTo = null
         }
     }
 
@@ -296,6 +311,26 @@ fun ChatScreen(id: String, highlight: Int?) {
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun ChatComposerSection(
+    memberIds: List<String>,
+    theme: GroupTheme,
+    replyTo: Message?,
+    placeholder: String,
+    onCancelReply: () -> Unit,
+    onSendText: (String) -> Unit,
+) {
+    var draft by rememberSaveable { mutableStateOf("") }
+    MentionSuggestions(draft, memberIds, theme) { draft = it }
+    replyTo?.let { target -> ReplyBar(target, theme, onCancelReply) }
+    Composer(draft, { draft = it }, placeholder, theme) {
+        if (draft.isNotBlank()) {
+            onSendText(draft)
+            draft = ""
+        }
     }
 }
 

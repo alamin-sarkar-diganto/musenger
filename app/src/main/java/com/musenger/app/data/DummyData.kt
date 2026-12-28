@@ -133,7 +133,8 @@ object Store {
     fun searchable(): List<Message> = messages
     fun message(id: Int) = messages.firstOrNull { it.id == id }
 
-    private fun now() = SimpleDateFormat("d MMM, h:mm a", Locale.US).format(Date())
+    private val timeFormat = SimpleDateFormat("d MMM, h:mm a", Locale.US)
+    private fun now() = synchronized(timeFormat) { timeFormat.format(Date()) }
 
     /** Newest conversation goes to the top of the chat list. */
     private fun touch(conversationId: String, body: String, senderId: String, time: String, unread: Int) {
@@ -144,14 +145,17 @@ object Store {
     }
 
     /** Turns typed @handles into permanent ids. */
-    fun encode(text: String): String = Regex("@([A-Za-z0-9_]+)").replace(text) { m ->
+    private val handleRegex = Regex("@([A-Za-z0-9_]+)")
+    private val encodedRegex = Regex("<@([a-z0-9_]+)>")
+
+    fun encode(text: String): String = handleRegex.replace(text) { m ->
         val h = m.groupValues[1]
         val id = if (h.equals(EVERYONE, true)) EVERYONE else identities.firstOrNull { it.handle.equals(h, true) }?.id
         if (id != null) "<@$id>" else m.value
     }
 
     fun handleOf(id: String) = if (id == EVERYONE) EVERYONE else identity(id).handle
-    fun plain(text: String) = Regex("<@([a-z0-9_]+)>").replace(text) { "@" + handleOf(it.groupValues[1]) }
+    fun plain(text: String) = encodedRegex.replace(text) { "@" + handleOf(it.groupValues[1]) }
 
     fun send(conversationId: String, text: String, replyTo: Int? = null) {
         val body = encode(text.trim())
@@ -165,7 +169,7 @@ object Store {
 
     /** Mention router: one queued execution per mentioned agent. No auto-send. */
     fun route(message: Message) {
-        val ids = Regex("<@([a-z0-9_]+)>").findAll(message.text).map { it.groupValues[1] }.toSet()
+        val ids = encodedRegex.findAll(message.text).map { it.groupValues[1] }.toSet()
         val members = conversation(message.conversationId)?.memberIds ?: emptyList()
         val memberAgents = agents.filter { it.id in members }.map { it.id }
         val repliedTo = message.replyTo?.let { message(it)?.senderId }
@@ -199,8 +203,8 @@ object Store {
         Persistence.save()
     }
 
-    fun deliveryLabel(messageId: Int): String? {
-        val execs = executions.filter { it.messageId == messageId }
+    fun deliveryLabel(messageId: Int, known: List<Execution>? = null): String? {
+        val execs = known ?: executions.filter { it.messageId == messageId }
         if (execs.isEmpty()) return null
         return execs.joinToString(" · ") { e ->
             val name = identity(e.agentId).name

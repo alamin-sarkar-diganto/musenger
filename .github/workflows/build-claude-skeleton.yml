@@ -37,24 +37,24 @@ jobs:
           gradle-version: '8.13'
 
       - name: Build debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace -Dorg.gradle.jvmargs=-Xmx2g
+        run: gradle assembleRelease --no-daemon --stacktrace -Dorg.gradle.jvmargs=-Xmx2g
 
       - name: Prepare APK
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk Musenger-claude-skeleton.apk
-          ls -lh Musenger-claude-skeleton.apk
+          cp app/build/outputs/apk/release/app-release-unsigned.apk Musenger-v0.2.7-unsigned.apk
+          ls -lh Musenger-v0.2.7-unsigned.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Musenger-claude-skeleton
-          path: Musenger-claude-skeleton.apk
+          name: Musenger-v0.2.7-unsigned
+          path: Musenger-v0.2.7-unsigned.apk
 
       - name: Publish release asset
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="claude-skeleton-v0.1.0-${{ github.run_number }}"
-          gh release create "$TAG" Musenger-claude-skeleton.apk \
-            --title "Musenger Claude Skeleton $TAG" \
-            --notes "Claude-built skeleton UI/UX (Compose, no login, dummy data). CI debug-signed; owner re-signs locally with the same signing key." \
+          TAG="musenger-v0.2.7-${{ github.run_number }}"
+          gh release create "$TAG" Musenger-v0.2.7-unsigned.apk \
+            --title "Musenger v0.2.7 $TAG" \
+            --notes "Musenger v0.2.7 performance + UI polish. Unsigned CI build; owner re-signs locally with the same signing key." \
             --target "${{ github.sha }}"

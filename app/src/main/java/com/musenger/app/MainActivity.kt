@@ -76,7 +76,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             MusengerTheme {
                 val light = isLight
-                SideEffect {
+                // Only when it actually changes, not on every recomposition.
+                LaunchedEffect(light, AppPrefs.appLock) {
                     val style = if (light) SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                     else SystemBarStyle.dark(Color.TRANSPARENT)
                     enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)

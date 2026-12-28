@@ -45,7 +45,7 @@ fun HomeScreen() {
         Row(Modifier.padding(start = 16.dp, end = 12.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Image(painterResource(R.drawable.logo), null, Modifier.size(38.dp))
             Spacer(Modifier.width(12.dp))
-            Text("Musenger", fontSize = 22.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+            Text("Musenger", fontSize = 23.sp, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp, modifier = Modifier.weight(1f))
             IconAction(Icons.Outlined.Search, "Search") { Nav.go(Screen.Search) }
             SmallAdd { Nav.go(Screen.NewGroup) }
         }
@@ -56,7 +56,7 @@ fun HomeScreen() {
         Box(Modifier.weight(1f)) {
             LazyColumn(
                 contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 80.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 items(list, key = { it.id }) { c ->
                     PersonRow(
@@ -67,7 +67,7 @@ fun HomeScreen() {
                         Column(horizontalAlignment = Alignment.End) {
                             Text(c.time, color = Muted, fontSize = 12.sp)
                             if (c.unread > 0) {
-                                Box(Modifier.padding(top = 4.dp).size(20.dp).clip(CircleShape).background(Accent), contentAlignment = Alignment.Center) {
+                                Box(Modifier.padding(top = 4.dp).size(20.dp).clip(CircleShape).background(Purple), contentAlignment = Alignment.Center) {
                                     Text("${c.unread}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
@@ -77,7 +77,7 @@ fun HomeScreen() {
                 if (list.isEmpty()) item { Centered("No matches") }
             }
             Box(
-                Modifier.align(Alignment.BottomEnd).padding(14.dp).size(56.dp).clip(RoundedCornerShape(18.dp)).background(Accent)
+                Modifier.align(Alignment.BottomEnd).padding(14.dp).size(56.dp).clip(RoundedCornerShape(18.dp)).background(Purple)
                     .clickable { Nav.go(Screen.NewGroup) },
                 contentAlignment = Alignment.Center,
             ) { Icon(Icons.Outlined.Edit, "New group", tint = Color.White) }

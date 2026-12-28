@@ -8,6 +8,9 @@ import com.musenger.app.model.Session
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.Executors
+import android.os.Handler
+import android.os.Looper
 
 /** Local-first JSON persistence. No passwords, tokens, or cookies are stored here. */
 object Persistence {
@@ -38,11 +41,11 @@ object Persistence {
         get() = file?.let { f -> runCatching { f.exists() && Vault.sealed(f.readBytes()) }.getOrDefault(false) } ?: false
 
     /** Plain JSON of everything except login cookies and photo files. */
-    fun export(): String = toJson().toString(2)
+    fun export(): String = toJson(Snapshot(Store.identities.toList(), Store.sessions.toList(), Store.conversations.toList(), Store.messages.toList(), Store.executions.toList(), Store.peekNextId())).toString(2)
 
     /** Replaces local data with a backup. On any error the current data is put back. */
     fun import(text: String): Boolean {
-        val before = toJson().toString()
+        val before = export()
         return runCatching {
             val root = JSONObject(text)
             require(root.getInt("version") == 2)
@@ -133,23 +136,49 @@ object Persistence {
             }
     }
 
+    private val writer = Executors.newSingleThreadExecutor { r -> Thread(r, "musenger-save").apply { isDaemon = true } }
+    private val main = Handler(Looper.getMainLooper())
+    private var pending: Runnable? = null
+
+    private class Snapshot(
+        val identities: List<Identity>, val sessions: List<Session>,
+        val conversations: List<Conversation>, val messages: List<Message>,
+        val executions: List<Execution>, val nextId: Int,
+    )
+
+    /**
+     * Coalesced + off the main thread: serialising, encrypting and writing the
+     * whole store used to run synchronously on every send / state change and
+     * froze typing. Only cheap list copies happen on the caller thread.
+     */
     fun save() {
         val f = file ?: return
-        runCatching {
-            val text = toJson().toString()
-            // Falls back to plain text if the keystore fails; the Privacy screen shows which.
-            val bytes = runCatching { Vault.seal(text) }.getOrElse { text.toByteArray() }
-            val tmp = File(f.parentFile, f.name + ".tmp")
-            tmp.writeBytes(bytes)
-            if (!tmp.renameTo(f)) { f.writeBytes(bytes); tmp.delete() }
+        pending?.let { main.removeCallbacks(it) }
+        val task = Runnable {
+            val snap = Snapshot(
+                Store.identities.toList(), Store.sessions.toList(), Store.conversations.toList(),
+                Store.messages.toList(), Store.executions.toList(), Store.peekNextId(),
+            )
+            writer.execute {
+                runCatching {
+                    val text = toJson(snap).toString()
+                    // Falls back to plain text if the keystore fails; the Privacy screen shows which.
+                    val bytes = runCatching { Vault.seal(text) }.getOrElse { text.toByteArray() }
+                    val tmp = File(f.parentFile, f.name + ".tmp")
+                    tmp.writeBytes(bytes)
+                    if (!tmp.renameTo(f)) { f.writeBytes(bytes); tmp.delete() }
+                }
+            }
         }
+        pending = task
+        main.postDelayed(task, 350)
     }
 
-    private fun toJson(): JSONObject {
+    private fun toJson(snap: Snapshot): JSONObject {
             val root = JSONObject()
             root.put("version", 2)
             root.put("identities", JSONArray().apply {
-                Store.identities.forEach { a ->
+                snap.identities.forEach { a ->
                     put(JSONObject().apply {
                         put("id", a.id); put("name", a.name); put("username", a.username)
                         put("handle", a.handle); put("description", a.description)
@@ -160,12 +189,12 @@ object Persistence {
                 }
             })
             root.put("sessions", JSONArray().apply {
-                Store.sessions.forEach { s ->
+                snap.sessions.forEach { s ->
                     put(JSONObject().apply { put("number", s.number); put("connected", s.connected) })
                 }
             })
             root.put("conversations", JSONArray().apply {
-                Store.conversations.forEach { c ->
+                snap.conversations.forEach { c ->
                     put(JSONObject().apply {
                         put("id", c.id); put("title", c.title); put("isGroup", c.isGroup)
                         put("memberIds", JSONArray(c.memberIds)); put("preview", c.preview)
@@ -177,7 +206,7 @@ object Persistence {
                 }
             })
             root.put("messages", JSONArray().apply {
-                Store.messages.forEach { m ->
+                snap.messages.forEach { m ->
                     put(JSONObject().apply {
                         put("id", m.id); put("conversationId", m.conversationId)
                         put("senderId", m.senderId); put("text", m.text); put("time", m.time)
@@ -185,9 +214,9 @@ object Persistence {
                     })
                 }
             })
-            root.put("nextId", Store.peekNextId())
+            root.put("nextId", snap.nextId)
             root.put("executions", JSONArray().apply {
-                Store.executions.forEach { e ->
+                snap.executions.forEach { e ->
                     put(JSONObject().apply {
                         put("id", e.id); put("messageId", e.messageId)
                         put("agentId", e.agentId); put("state", e.state)

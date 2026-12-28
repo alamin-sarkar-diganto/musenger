@@ -34,13 +34,15 @@ import kotlinx.coroutines.delay
 fun SplashScreen() {
     val progress = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
-        progress.animateTo(1f, tween(900, easing = FastOutSlowInEasing))
-        delay(700)
+        // Returning users go straight in; the long intro is first-run only.
+        val returning = Persistence.onboardingSeen
+        progress.animateTo(1f, tween(if (returning) 320 else 900, easing = FastOutSlowInEasing))
+        if (!returning) delay(500)
         if (Persistence.onboardingSeen) Nav.reset(Screen.Home)
         else Nav.replace(Screen.Onboarding)
     }
     Column(
-        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF05080F), Color(0xFF05080F), Color(0xFF2A2470), Color(0xFF05080F)))),
+        Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF060A13), Color(0xFF060A13), Color(0xFF0E2A52), Color(0xFF060A13)))),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Spacer(Modifier.weight(1f))
@@ -52,7 +54,7 @@ fun SplashScreen() {
         Column(Modifier.offset(y = ((1f - progress.value) * 24).dp).alpha(progress.value), horizontalAlignment = Alignment.CenterHorizontally) {
             Text("Musenger", color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(8.dp))
-            Text("Your AI Team. One Conversation.", color = Color(0xFFC9C3FF), fontSize = 14.sp)
+            Text("Your AI Team. One Conversation.", color = Color(0xFFA9CCFF), fontSize = 14.sp)
         }
         Spacer(Modifier.weight(1f))
         Text("Private · Local-first", color = Muted, fontSize = 12.sp)
