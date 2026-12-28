@@ -48,6 +48,7 @@ object ReplyEngine {
         var beforeUrl = ""
         var beforeTitle = ""
         var beforeChars = 0
+        var listScrollTries = 0
         var candidateIdx = 0
         var candidateUrl = ""
     }
@@ -368,19 +369,17 @@ object ReplyEngine {
                 o.optBoolean("groupLink") -> eval(wv, clickGroupJs) {
                     main.postDelayed({ ensureGroupIdle(agentId, tries + 1, url, title, chars, viaGroupLink = true) }, 900)
                 }
-                tries >= 8 -> {
+                tries >= 12 -> {
                     if (isConcreteChat(url) && !title.equals("group", true)) recordMainUrl(agentId, url)
-                    done("group fail: sidebar/new-chat control pai nai")
+                    done("group fail: chat list e 'group' chat pai nai")
                 }
-                !o.optBoolean("newChat") -> eval(wv, openSidebarJs) { r ->
-                    setGroupStatus(agentId, "group: sidebar khultese ($r)")
-                    main.postDelayed({ ensureGroupIdle(agentId, tries + 1) }, 800)
+                tries < 2 -> eval(wv, openSidebarJs) { r ->
+                    setGroupStatus(agentId, "group: chat list khultese ($r)")
+                    main.postDelayed({ ensureGroupIdle(agentId, tries + 1) }, 900)
                 }
-                else -> eval(wv, clickNewChatJs) { clicked ->
-                    if (clicked == "clicked") {
-                        setGroupStatus(agentId, "group: new chat click, navigation verify kortese")
-                        main.postDelayed({ ensureGroupIdle(agentId, 0, url, title, chars) }, 1000)
-                    } else main.postDelayed({ ensureGroupIdle(agentId, tries + 1) }, 800)
+                else -> eval(wv, scrollChatListJs) {
+                    setGroupStatus(agentId, "group: chat list e 'group' khujtese")
+                    main.postDelayed({ ensureGroupIdle(agentId, tries + 1) }, 700)
                 }
             }
         }
@@ -607,36 +606,22 @@ object ReplyEngine {
                     job.beforeUrl = url; job.beforeTitle = title; job.beforeChars = chars
                     eval(job.web, clickGroupJs) { later(job, 900) { ensureGroup(job) } }
                 }
-                job.createTries >= 2 -> tryCandidateUrl(job)
-                job.groupTries >= 14 ->
-                    finish(job, "FAILED:group fail [control-pai-nai] main chat e pathai nai (tap kore retry)")
-                !o.optBoolean("newChat") && job.sidebarTries < 3 -> {
-                    stage(job, "group: sidebar khultese")
+                // User formation: the "group" chat already exists in every
+                // account. Open THAT from the chat list; never create a new
+                // chat, never send to main chat.
+                job.sidebarTries < 2 -> {
+                    stage(job, "group: chat list khultese")
                     job.sidebarTries++
                     job.groupTries++
-                    eval(job.web, openSidebarJs) { later(job, 800) { ensureGroup(job) } }
+                    eval(job.web, openSidebarJs) { later(job, 900) { ensureGroup(job) } }
                 }
-                else -> {
-                    stage(job, "group chat banaitese")
+                job.listScrollTries < 8 -> {
+                    stage(job, "group: chat list e khujtese")
+                    job.listScrollTries++
                     job.groupTries++
-                    job.beforeUrl = url; job.beforeTitle = title; job.beforeChars = chars
-                    eval(job.web, clickNewChatJs) { clicked ->
-                        if (!alive(job)) return@eval
-                        if (clicked.startsWith("href:")) {
-                            job.createTries++
-                            stage(job, "group: new chat URL khultese")
-                            job.web.loadUrl(clicked.removePrefix("href:"))
-                            later(job, 1200) { verifyCreate(job, 0) }
-                        } else if (clicked == "clicked") {
-                            job.createTries++
-                            stage(job, "group: new chat click, verify")
-                            later(job, 1000) { verifyCreate(job, 0) }
-                        } else if (job.groupTries < 6) {
-                            if (job.web.url == null) job.web.loadUrl(SessionProfile.HOME)
-                            later(job, 900) { ensureGroup(job) }
-                        } else finish(job, "FAILED:group fail [new-chat-control-pai-nai] main chat e pathai nai (tap kore retry)")
-                    }
+                    eval(job.web, scrollChatListJs) { later(job, 700) { ensureGroup(job) } }
                 }
+                else -> finish(job, "FAILED:group fail [group-chat-list-e-pai-nai] chat list e 'group' chat pai nai, main chat e pathai nai (tap kore retry)")
             }
         }
     }
@@ -696,19 +681,9 @@ object ReplyEngine {
      * counts with fresh-chat proof (empty composer, low history, not main).
      */
     private fun tryCandidateUrl(job: Job) {
-        if (!alive(job)) return
-        val candidates = newChatCandidates(job.agentId)
-        if (job.candidateIdx >= candidates.size) {
-            finish(job, "FAILED:group fail [new-chat-no-change] Agents > profile e group chat URL paste koro, main chat e pathai nai (tap kore retry)")
-            return
-        }
-        val url = candidates[job.candidateIdx++]
-        job.candidateUrl = url
-        job.beforeUrl = job.web.url.orEmpty()
-        stage(job, "group: direct URL try ${job.candidateIdx}/${candidates.size}")
-        setGroupStatus(job.agentId, "group: direct new-chat URL try kortese ($url)")
-        job.web.loadUrl(url)
-        later(job, 1600) { verifyCandidate(job, 0) }
+        // No new chat creation: the existing "group" chat is opened from the
+        // chat list only. Not found there = honest failure, never main chat.
+        finish(job, "FAILED:group fail [group-chat-list-e-pai-nai] chat list e 'group' chat pai nai, main chat e pathai nai (tap kore retry)")
     }
 
     private fun verifyCandidate(job: Job, tries: Int) {
@@ -909,9 +884,11 @@ object ReplyEngine {
         function norm(s){return (s||'').replace(/\s+/g,' ').trim();}
         function label(e){return ((e.getAttribute('aria-label')||'')+' '+(e.title||'')+' '+(e.getAttribute('data-testid')||'')+' '+norm(e.innerText||e.textContent||'')).toLowerCase();}
         function isGroupEl(e){
-          var t=norm(e.innerText||e.textContent||'').toLowerCase();
+          var raw=(e.innerText||e.textContent||'');
+          var first=norm(raw.split('\n').filter(function(l){return norm(l);})[0]||'').toLowerCase();
+          var t=norm(raw).toLowerCase();
           var a=norm(e.getAttribute('aria-label')||e.title||'').toLowerCase();
-          return t==='group'||a==='group'||(/^group(\s|[·\-–—:]|$)/.test(t)&&t.length<40);
+          return first==='group'||t==='group'||a==='group'||a.indexOf('group ')===0;
         }
         function groupEls(){
           return [].slice.call(document.querySelectorAll('a,button,[role="button"],[role="listitem"],li'))
@@ -984,7 +961,11 @@ object ReplyEngine {
           var h=document.querySelector('h1,[data-testid*="title"],[class*="chat-title"],[class*="conversation-title"]');
           if(h) title=norm(h.innerText||h.textContent||'');
           if(!title) title=norm((document.title||'').replace(/\s*[-|].*$/,''));
-          var gEl=groupEls().filter(function(e){return (e.href||'').indexOf('muse.ai')>=0;})[0];
+          var gEl=groupEls().map(function(e){
+            if((e.href||'').indexOf('muse.ai')>=0) return e;
+            var a=e.querySelector&&e.querySelector('a[href*="muse.ai"]');
+            return a||e;
+          }).filter(function(e){return (e.href||'').indexOf('muse.ai')>=0;})[0];
           var nc=newChatEl();
           var chatLinks=[].slice.call(document.querySelectorAll('a[href]')).filter(function(a){
             return /muse\.ai\/(chat|chats|side-chat|side-chats|c)\//.test(a.href||'');
@@ -998,6 +979,32 @@ object ReplyEngine {
             composerEmpty: (function(){var c=composer();return !!c&&typed(c).length===0;})(),
             login: !composer() && /log ?in|sign ?in|continue with/i.test(body)
           });
+        })()
+    """.trimIndent()
+
+    /** Scroll the chat-list container so virtualised rows render, then re-probe. */
+    private val scrollChatListJs = """
+        (function(){
+          $findJs
+          var links=[].slice.call(document.querySelectorAll('a[href]')).filter(function(a){
+            return /muse\.ai\//.test(a.href||'')&&shown(a);
+          });
+          var el=links.length?links[links.length-1]:null;
+          var sc=null;
+          while(el&&el!==document.body){
+            if(el.scrollHeight>el.clientHeight+40){sc=el;break;}
+            el=el.parentElement;
+          }
+          if(!sc){
+            sc=[].slice.call(document.querySelectorAll('div,nav,aside,ul')).filter(function(e){
+              return e.scrollHeight>e.clientHeight+200&&e.clientHeight>200;
+            }).sort(function(a,b){return b.scrollHeight-a.scrollHeight;})[0]||null;
+          }
+          if(!sc) return 'no-scroll';
+          var before=sc.scrollTop;
+          sc.scrollTop=Math.min(sc.scrollHeight,before+Math.max(300,sc.clientHeight*0.8));
+          sc.dispatchEvent(new Event('scroll',{bubbles:true}));
+          return sc.scrollTop>before?'scrolled':'end';
         })()
     """.trimIndent()
 
