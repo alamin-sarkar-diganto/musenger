@@ -12,8 +12,8 @@ import com.musenger.app.model.Message
  * process dies, everything held is simply visible on next launch.
  */
 object Pacer {
-    private const val LEAD_MS = 450L
-    private const val GAP_MS = 1_100L
+    private const val LEAD_MS = 250L
+    private const val GAP_MS = 700L
 
     val held = mutableStateListOf<Message>()
     private val main = Handler(Looper.getMainLooper())

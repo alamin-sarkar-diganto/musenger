@@ -145,6 +145,7 @@ object Persistence {
                             o.getString("state"),
                             // Older stores have no flag: only states that prove acceptance count.
                             o.optBoolean("delivered", o.getString("state").let { it == "REPLIED" || it == "SENT_WAITING_REPLY" || it == "IGNORED:agent decision" }),
+                            o.optInt("attempts", 0),
                         )
                     )
                 }
@@ -241,7 +242,7 @@ object Persistence {
                 snap.executions.forEach { e ->
                     put(JSONObject().apply {
                         put("id", e.id); put("messageId", e.messageId)
-                        put("agentId", e.agentId); put("state", e.state); put("delivered", e.delivered)
+                        put("agentId", e.agentId); put("state", e.state); put("delivered", e.delivered); put("attempts", e.attempts)
                     })
                 }
             })

@@ -13,7 +13,7 @@ const val TEAM = "team_core"
 const val DEMO_THREAD = "demo_thread"
 
 /** One routed task for one agent. State stays QUEUED until the user confirms send in the agent session. */
-data class Execution(val id: Int, val messageId: Int, val agentId: String, val state: String, val delivered: Boolean = false)
+data class Execution(val id: Int, val messageId: Int, val agentId: String, val state: String, val delivered: Boolean = false, val attempts: Int = 0)
 
 /** What the ticks under an own message may claim. Nothing here is inferred presence. */
 enum class SendStatus { NONE, PENDING, PARTIAL, DELIVERED, FAILED, UNCONFIRMED }
@@ -172,11 +172,23 @@ object Store {
 
     fun handleOf(id: String) = if (id == EVERYONE) EVERYONE else identity(id).handle
     fun plain(text: String) = encodedRegex.replace(text) { "@" + handleOf(it.groupValues[1]) }
+    /** "@rem(1)" so a mention names exactly who must answer. */
+    fun plainWithUid(text: String) = encodedRegex.replace(text) { m ->
+        val id = m.groupValues[1]
+        "@" + handleOf(id) + (ConversationEngine.uidOf(id)?.let { "($it)" } ?: "")
+    }
 
     // Full freedom loop (v0.3.9): agents chat each other with no cap by
     // default. "off" is the only stop; "cholo" clears it and resumes.
     val continueConvs = mutableStateListOf<String>()
     val stoppedConvs = mutableStateListOf<String>()
+    // v0.4.0 loop liveness (in-memory): conversations whose agent chain was
+    // active this session, last pipeline activity, and bounded auto-continue
+    // attempts since the last published agent reply. "off" clears all three.
+    val activeLoopConvs = mutableSetOf<String>()
+    private val loopActivityAt = mutableMapOf<String, Long>()
+    private val continueAttempts = mutableMapOf<String, Int>()
+    fun noteLoopActivity(conversationId: String) { loopActivityAt[conversationId] = System.currentTimeMillis() }
 
     fun send(conversationId: String, text: String, replyTo: Int? = null) {
         val body = encode(text.trim())
@@ -204,6 +216,7 @@ object Store {
     /** "off": no more agent-to-agent forwarding here until "cholo". Queued auto work is dropped. */
     private fun halt(conversationId: String) {
         continueConvs.remove(conversationId)
+        activeLoopConvs.remove(conversationId); continueAttempts.remove(conversationId)
         if (conversationId !in stoppedConvs) stoppedConvs.add(conversationId)
         val agentMsgIds = messages.filter { it.conversationId == conversationId && it.origin == "AGENT" }.map { it.id }.toSet()
         executions.indices.forEach { i ->
@@ -219,7 +232,10 @@ object Store {
         if (i < 0) return false
         val fresh = messages[i].copy(depth = 0, cycleId = cycleId, createdAtMs = System.currentTimeMillis())
         messages[i] = fresh
-        executions.removeAll { it.messageId == fresh.id && it.state.startsWith("IGNORED:") }
+        // v0.4.0: FAILED/UNKNOWN rows also blocked re-delivery via route
+        // dedupe, so "cholo" resumed nothing when the chain died on errors.
+        executions.removeAll { it.messageId == fresh.id && it.state != "REPLIED" }
+        continueAttempts.remove(conversationId)
         route(fresh)
         return true
     }
@@ -250,8 +266,30 @@ object Store {
         val targets = ConversationEngine.targets(
             message.senderId, memberAgents, ids - EVERYONE, EVERYONE in ids, repliedTo,
         )
+        if (origin == ConversationEngine.Origin.AGENT) {
+            activeLoopConvs.add(message.conversationId); noteLoopActivity(message.conversationId)
+        }
         targets.forEach { agentId ->
             if (executions.any { it.messageId == message.id && it.agentId == agentId }) return@forEach
+            // v0.4.0 anti-backlog: every agent reply routes to 3 others, so a
+            // FIFO queue grows faster than serial per-agent jobs drain it and
+            // replies arrive minutes late (Mikasa) or the loop looks stuck.
+            // A newer agent message supersedes older still-queued broadcast
+            // deliveries to the same agent in this conversation; user
+            // messages and explicit mentions are never superseded.
+            if (origin == ConversationEngine.Origin.AGENT) {
+                executions.indices.forEach { i ->
+                    val e = executions[i]
+                    if (e.agentId == agentId && e.state == "QUEUED") {
+                        val old = message(e.messageId)
+                        val oldMentioned = old != null && encodedRegex.findAll(old.text)
+                            .any { it.groupValues[1] == agentId }
+                        if (old != null && old.origin == "AGENT" &&
+                            old.conversationId == message.conversationId && !oldMentioned
+                        ) executions[i] = e.copy(state = "IGNORED:superseded")
+                    }
+                }
+            }
             // Full freedom: no depth/cycle/per-agent cap, no cooldown, no TTL.
             // Dedupe above (same message -> same agent) and "off" are the
             // only stops; IGNORE/WAIT remain the recipient agent's choice.
@@ -264,10 +302,14 @@ object Store {
 
     /** Text actually injected into a recipient session for [message]. */
     fun deliveryText(message: Message, recipientId: String): String {
-        val plain = plain(message.text)
-        if (message.origin != "AGENT") return plain
+        val conv = conversation(message.conversationId)
+        if (conv?.isGroup != true) return plain(message.text) // DM: sender is obvious
         val mentioned = encodedRegex.findAll(message.text).any { it.groupValues[1] == recipientId }
-        return ConversationEngine.deliveryText(identity(message.senderId).name, plain, mentioned)
+        return ConversationEngine.deliveryText(
+            identity(message.senderId).name, plainWithUid(message.text), mentioned,
+            senderId = message.senderId,
+            recipientName = identity(recipientId).name, recipientId = recipientId,
+        )
     }
 
     /**
@@ -283,17 +325,18 @@ object Store {
         // Dedupe only an exact duplicate capture: same agent, same parent
         // message, same words. Natural repeats later in a long loop are
         // real chat and must not kill the chain (v0.3.9).
-        val encoded = encode(body)
+        val encoded = encode(ConversationEngine.withUid(body, agentId))
         if (messages.any {
                 it.senderId == agentId && it.conversationId == conversationId &&
                     it.replyTo == replyToMsgId && ConversationEngine.sameReply(it.text, encoded)
             }
         ) return false
-        val m = Message(nextId++, conversationId, agentId, encode(body), now(), replyToMsgId,
+        val m = Message(nextId++, conversationId, agentId, encoded, now(), replyToMsgId,
             origin = "AGENT", depth = (parent?.depth ?: 0) + 1,
             cycleId = parent?.cycleId?.takeIf { it != 0 } ?: replyToMsgId,
             createdAtMs = System.currentTimeMillis())
         messages.add(m)
+        continueAttempts.remove(conversationId); noteLoopActivity(conversationId)
         // Display is paced; routing to the other agents is immediate.
         Pacer.hold(m)
         Persistence.save()
@@ -313,6 +356,39 @@ object Store {
         val mine = body.contains("@" + identity(ME).handle, true) || body.contains("@" + EVERYONE, true)
         Notify.reply(c, identity(m.senderId).name, body, mine)
         Persistence.save()
+    }
+
+    /**
+     * Watchdog entry (ReplyEngine, every 15s): a chain that was active this
+     * session, is not stopped, and has had no queued/running work for 15s
+     * died on IGNORE/FAILED/UNKNOWN, not on a cap. Re-route the last agent
+     * message to agents who never replied to it. Bounded: 3 attempts with
+     * no new published reply, then pause honestly ("cholo" resumes).
+     */
+    fun continueChainIfIdle(): Boolean {
+        var acted = false
+        for (convId in activeLoopConvs.toList()) {
+            if (convId in stoppedConvs) continue
+            val conv = conversation(convId) ?: continue
+            if (!conv.isGroup) continue
+            val msgIds = messages.filter { it.conversationId == convId }.map { it.id }.toSet()
+            val busy = executions.any {
+                it.messageId in msgIds && (it.state == "QUEUED" || it.state == "RETRY_WAIT" ||
+                    it.state.startsWith("SENDING") || it.state == "SENT_WAITING_REPLY")
+            }
+            if (busy) continue
+            if (System.currentTimeMillis() - (loopActivityAt[convId] ?: 0L) < 15_000) continue
+            val last = messages.lastOrNull { it.conversationId == convId && it.origin == "AGENT" && !isJunk(it) }
+                ?: continue
+            val attempts = continueAttempts[convId] ?: 0
+            if (attempts >= 3) { activeLoopConvs.remove(convId); continue }
+            continueAttempts[convId] = attempts + 1
+            noteLoopActivity(convId)
+            executions.removeAll { it.messageId == last.id && it.state != "REPLIED" }
+            route(last)
+            acted = true
+        }
+        return acted
     }
 
     fun setReaction(messageId: Int, emoji: String?) {

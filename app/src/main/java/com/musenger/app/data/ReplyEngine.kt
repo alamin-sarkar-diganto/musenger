@@ -30,10 +30,10 @@ import org.json.JSONObject
 object ReplyEngine {
     private const val TAG = "MusengerPipe"
     private const val REPLY_TIMEOUT_MS = 180_000L
-    private const val POLL_MS = 300L
+    private const val POLL_MS = 200L
     /** Quiet time before a reply counts as finished. Shorter only after a stop button was seen and left. */
-    private const val QUIET_AFTER_STOP_MS = 700L
-    private const val QUIET_MS = 1_500L
+    private const val QUIET_AFTER_STOP_MS = 500L
+    private const val QUIET_MS = 1_200L
     private const val QUIET_STUCK_STOP_MS = 25_000L
 
     private class Job(
@@ -50,6 +50,7 @@ object ReplyEngine {
         var listScrollTries = 0
         var sawStop = false
         var changedAt = 0L
+        var progressAt = SystemClock.elapsedRealtime()
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -66,6 +67,7 @@ object ReplyEngine {
         started = true
         recoverInterrupted()
         main.postDelayed({ keepAlive() }, 300_000)
+        main.postDelayed({ watchdog() }, 15_000)
     }
 
     // ---- "group" side chat per account ----
@@ -198,7 +200,7 @@ object ReplyEngine {
         webViews.values.forEach { addToHost(it) }
         // Stagger session loads: four muse.ai pages booting at once froze the UI.
         Store.agents.filter { Store.connected(it.id) }.forEachIndexed { i, a ->
-            main.postDelayed({ prewarm(a.id) }, 2_000L + i * 4_000L)
+            main.postDelayed({ prewarm(a.id) }, 800L + i * 1_500L)
         }
         processAll()
     }
@@ -382,6 +384,26 @@ object ReplyEngine {
     }
 
 
+    /**
+     * v0.4.0 liveness: every 15s revive queues, kill jobs whose page
+     * callbacks stopped (a hung eval blocked that agent forever), and
+     * auto-continue agent chains that died idle on IGNORE/FAILED/UNKNOWN.
+     */
+    private fun watchdog() {
+        if (host != null) {
+            val now = SystemClock.elapsedRealtime()
+            jobs.values.toList().forEach { job ->
+                if (now - job.progressAt > 60_000 || now - job.startedAt > 300_000) {
+                    Log.d(TAG, "${job.agentId} watchdog: stalled job, recovering")
+                    finish(job, if (job.submitted) "UNKNOWN:stalled, check muse.ai" else "FAILED:stalled (tap to retry)")
+                }
+            }
+            Store.continueChainIfIdle()
+            processAll()
+        }
+        main.postDelayed({ watchdog() }, 15_000)
+    }
+
     private fun keepAlive() {
         if (host != null) {
             // No periodic page scans: only revive a missing session, then drain queues.
@@ -410,7 +432,12 @@ object ReplyEngine {
 
     fun process(agentId: String) {
         if (agentId in jobs || !Store.connected(agentId)) return
-        val exec = Store.executions.firstOrNull { it.agentId == agentId && it.state == "QUEUED" } ?: return
+        // User messages FIFO; agent messages newest first (old queued agent
+        // deliveries are superseded in Store.route, this drains any backlog
+        // saved by older versions instead of answering stale messages late).
+        val queued = Store.executions.filter { it.agentId == agentId && it.state == "QUEUED" }
+        val exec = queued.firstOrNull { Store.message(it.messageId)?.origin != "AGENT" }
+            ?: queued.lastOrNull() ?: return
         val msg = Store.message(exec.messageId) ?: run {
             setState(exec.id, "FAILED:message missing")
             main.post { process(agentId) }
@@ -432,12 +459,32 @@ object ReplyEngine {
     private fun alive(job: Job) = jobs[job.agentId] === job
 
     private fun later(job: Job, delay: Long, block: () -> Unit) {
-        main.postDelayed({ if (alive(job)) block() }, delay)
+        main.postDelayed({ if (alive(job)) { job.progressAt = SystemClock.elapsedRealtime(); block() } }, delay)
     }
 
     private fun finish(job: Job, state: String) {
         if (!alive(job)) return
-        setState(job.execId, state)
+        Store.noteLoopActivity(job.conversationId)
+        // v0.4.0: FAILED means nothing was submitted, so an automatic retry
+        // cannot double-send. Before, one FAILED branch died until the user
+        // tapped it, and the loop stalled. UNKNOWN is never auto-resent.
+        val exec = Store.executions.firstOrNull { it.id == job.execId }
+        val trigger = Store.message(job.messageId)
+        val retryable = state.startsWith("FAILED") && exec != null && exec.attempts < 2 &&
+            !(trigger?.origin == "AGENT" && job.conversationId in Store.stoppedConvs)
+        if (retryable && exec != null) {
+            val i = Store.executions.indexOfFirst { it.id == job.execId }
+            Store.executions[i] = exec.copy(state = "RETRY_WAIT", attempts = exec.attempts + 1)
+            Persistence.save()
+            val delay = 4_000L * (exec.attempts + 1)
+            main.postDelayed({
+                val j = Store.executions.indexOfFirst { it.id == job.execId }
+                if (j >= 0 && Store.executions[j].state == "RETRY_WAIT") {
+                    Store.executions[j] = Store.executions[j].copy(state = "QUEUED")
+                    Persistence.save(); process(job.agentId)
+                }
+            }, delay)
+        } else setState(job.execId, state)
         jobs.remove(job.agentId)
         val queued = Store.executions.any { it.agentId == job.agentId && it.state == "QUEUED" }
         if (!queued) job.web.onPause()
@@ -459,6 +506,7 @@ object ReplyEngine {
     }
 
     private fun stage(job: Job, name: String) {
+        job.progressAt = SystemClock.elapsedRealtime()
         val ms = SystemClock.elapsedRealtime() - job.startedAt
         Log.d(TAG, "${job.agentId} exec${job.execId} $name ${ms}ms")
         val label = if (ms < 1000) "${ms}ms" else "${ms / 1000}s"
@@ -603,7 +651,7 @@ object ReplyEngine {
         stage(job, "writing")
         eval(job.web, fillJs(job.text)) { res ->
             if (!alive(job)) return@eval
-            if (res == "filled") later(job, 60) { submit(job, 0) }
+            if (res == "filled") later(job, 30) { submit(job, 0) }
             else failOrReload(job, "could not type the message")
         }
     }
@@ -615,9 +663,9 @@ object ReplyEngine {
                 "clicked", "enter" -> {
                     job.submitted = true
                     stage(job, "submitting")
-                    later(job, 150) { confirmSent(job, 0) }
+                    later(job, 80) { confirmSent(job, 0) }
                 }
-                "wait" -> later(job, 180) { submit(job, tries + 1) }
+                "wait" -> later(job, 120) { submit(job, tries + 1) }
                 else -> failOrReload(job, "send button not found")
             }
         }
@@ -641,6 +689,7 @@ object ReplyEngine {
 
     private fun pollReply(job: Job, since: Long, last: String) {
         eval(job.web, replyJs(job.text)) { res ->
+            job.progressAt = SystemClock.elapsedRealtime()
             if (!alive(job)) return@eval
             val obj = runCatching { JSONObject(res) }.getOrNull()
             if (obj?.optBoolean("lost") == true) {
