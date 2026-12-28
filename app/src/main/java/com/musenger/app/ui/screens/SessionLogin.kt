@@ -21,6 +21,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -240,16 +241,11 @@ fun GroupPickerScreen(agentId: String) {
         if (web != null && web.canGoBack()) web.goBack() else Nav.back()
     }
 
-    Column(Modifier.fillMaxSize()) {
-        TopBar("${agent.name} group chat", "Full view · nije select koro · @${agent.handle}") {}
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-        Text(
-            currentUrl.take(90).ifBlank { "Load hocche…" },
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-        )
+    // v0.2.18: true full screen like Chrome — no header, no URL bar.
+    // WebView fills everything; only a floating Select button overlays.
+    Box(Modifier.fillMaxSize()) {
         AndroidView(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 WebView(ctx).also { wv ->
                     SessionProfile.apply(wv, agentId, context)
@@ -290,15 +286,12 @@ fun GroupPickerScreen(agentId: String) {
                 wv.stopLoading(); wv.destroy()
             },
         )
-        Row(
-            Modifier.padding(12.dp).fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        SoftButton(
+            if (saved) "Selected ✓" else "Select this chat",
+            Modifier.align(Alignment.BottomCenter)
+                .padding(bottom = 28.dp)
+                .widthIn(min = 220.dp),
         ) {
-            SoftButton("Home", Modifier.weight(1f)) {
-                loading = true
-                webView?.loadUrl(SessionProfile.HOME)
-            }
-            SoftButton(if (saved) "Selected ✓" else "Select this chat", Modifier.weight(2f)) {
                 val url = webView?.url ?: currentUrl
                 val result = ReplyEngine.captureGroupUrl(agentId, url)
                 Nav.snack(result)
@@ -308,7 +301,6 @@ fun GroupPickerScreen(agentId: String) {
                     ReplyEngine.prewarm(agentId)
                     Nav.back()
                 }
-            }
         }
     }
 }
