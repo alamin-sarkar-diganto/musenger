@@ -215,11 +215,12 @@ fun SessionLoginScreen(agentId: String) {
 }
 
 /**
- * Visible group-chat picker (v0.2.14). The hidden session WebView often never
- * renders the sidebar/chat list, so auto formation cannot find the existing
- * "group" chat. Here the same per-agent session is shown full-size: the user
- * taps their "group" side chat once, then Save captures that chat's URL.
- * After that the engine goes straight to the saved URL, like Mikasa's path.
+ * Full-view group-chat picker (v0.2.17, user order: "full view browser
+ * dew, ami selection kore nibo"). The agent's Muse session fills the
+ * whole screen like a browser. NO auto scan, NO auto-open, NO native
+ * list interfering: the user navigates manually (sidebar / chat list),
+ * opens their "group" side chat, then taps Save to capture that URL.
+ * Save still rejects home/main URLs via ReplyEngine.captureGroupUrl.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -230,45 +231,9 @@ fun GroupPickerScreen(agentId: String) {
     var loading by remember { mutableStateOf(true) }
     var currentUrl by remember { mutableStateOf("") }
     var saved by remember { mutableStateOf(false) }
-    // v0.2.15: muse.ai home is the MAIN chat; there is no chat-list route.
-    // Side chats live at /thread/<id> and their links sit in the (often
-    // hidden) sidebar DOM. So scan the DOM for /thread/ links and show them
-    // as a native list here; "group" is auto-opened when found.
-    var chatLinks by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    // v0.2.16: auto selection OFF (user order). Nothing opens by itself;
-    // the user taps a chat in the list, then Save. Scan pauses after a tap
-    // so the page/list stay stable while selecting.
-    var selectedUrl by remember { mutableStateOf<String?>(null) }
-    var scanNote by remember { mutableStateOf("Chat list khujtesi…") }
 
     // Hidden engine WebView must not fight the visible one for the session.
     LaunchedEffect(agentId) { ReplyEngine.release(agentId) }
-
-    LaunchedEffect(agentId) {
-        while (true) {
-            delay(2500)
-            if (selectedUrl != null) continue
-            val wv = webView ?: continue
-            wv.evaluateJavascript(SCAN_CHATS_JS) { raw ->
-                val text = runCatching { org.json.JSONObject("{\"v\":$raw}").getString("v") }.getOrDefault("")
-                val arr = runCatching { JSONArray(text) }.getOrNull() ?: return@evaluateJavascript
-                val found = mutableListOf<Pair<String, String>>()
-                for (i in 0 until arr.length()) {
-                    val o = arr.optJSONObject(i) ?: continue
-                    val title = o.optString("t").ifBlank { "Side chat" }
-                    val url = o.optString("u")
-                    if (url.isNotBlank() && found.none { it.second == url }) found.add(title to url)
-                }
-                if (found.isNotEmpty()) {
-                    // Stable list: keep existing order, append only new
-                    // chats; never reshuffle under the user's finger.
-                    val merged = chatLinks + found.filter { f -> chatLinks.none { it.second == f.second } }
-                    if (merged != chatLinks) chatLinks = merged
-                    scanNote = "${merged.size} ta side chat paisi — nije 'group' chat ta tap koro, tarpor Save dao"
-                }
-            }
-        }
-    }
 
     BackHandler {
         val web = webView
@@ -276,16 +241,12 @@ fun GroupPickerScreen(agentId: String) {
     }
 
     Column(Modifier.fillMaxSize()) {
-        TopBar("${agent.name} group chat", "Ekbar select koro · @${agent.handle}") {}
-        Note(
-            "Manual selection: niche list theke nije 'group' chat ta tap koro, khulle Save dao. Auto kichu khulbe na. Ekbar-i lagbe.",
-            Icons.Outlined.VerifiedUser,
-        )
+        TopBar("${agent.name} group chat", "Full view · nije select koro · @${agent.handle}") {}
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
         Text(
             currentUrl.take(90).ifBlank { "Load hocche…" },
             style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         )
         AndroidView(
             modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -305,12 +266,6 @@ fun GroupPickerScreen(agentId: String) {
                         override fun onPageFinished(view: WebView?, url: String?) {
                             loading = false; currentUrl = url ?: view?.url ?: ""
                             if (view != null) SessionProfile.flush(view)
-                            // Home = main chat, list hidden in sidebar: open it
-                            // so /thread/ links exist for the scan to find.
-                            if (view != null && (url == SessionProfile.HOME || url == "https://muse.ai")) {
-                                view.postDelayed({ view.evaluateJavascript(OPEN_SIDEBAR_JS, null) }, 1800)
-                                view.postDelayed({ view.evaluateJavascript(OPEN_SIDEBAR_JS, null) }, 3800)
-                            }
                         }
                         @Deprecated("Deprecated in Java")
                         override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
@@ -335,47 +290,15 @@ fun GroupPickerScreen(agentId: String) {
                 wv.stopLoading(); wv.destroy()
             },
         )
-        Text(
-            scanNote,
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-        )
-        if (chatLinks.isNotEmpty()) {
-            Column(
-                Modifier.padding(horizontal = 12.dp).fillMaxWidth().heightIn(max = 190.dp)
-                    .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                chatLinks.forEach { (title, url) ->
-                    val mark = when {
-                        url == selectedUrl -> "✓ "
-                        title.trim().equals("group", true) -> "★ "
-                        else -> ""
-                    }
-                    SoftButton(mark + title) {
-                        selectedUrl = url
-                        loading = true
-                        scanNote = "'$title' khultesi… khulle niche Save dao"
-                        webView?.loadUrl(url)
-                    }
-                }
-            }
-        }
         Row(
             Modifier.padding(12.dp).fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SoftButton("Chat list kholo", Modifier.weight(1f)) {
-                // No list route exists: home + open the sidebar in-page so
-                // /thread/ links render into the DOM for the scan above.
+            SoftButton("Home", Modifier.weight(1f)) {
                 loading = true
-                selectedUrl = null
-                scanNote = "Chat list khujtesi…"
                 webView?.loadUrl(SessionProfile.HOME)
-                webView?.postDelayed({ webView?.evaluateJavascript(OPEN_SIDEBAR_JS, null) }, 2500)
-                webView?.postDelayed({ webView?.evaluateJavascript(OPEN_SIDEBAR_JS, null) }, 4500)
             }
-            SoftButton(if (saved) "Save hoise ✓" else "Ei chat tai group — Save", Modifier.weight(1f)) {
+            SoftButton(if (saved) "Save hoise ✓" else "Ei chat tai group — Save", Modifier.weight(2f)) {
                 val url = webView?.url ?: currentUrl
                 val result = ReplyEngine.captureGroupUrl(agentId, url)
                 Nav.snack(result)
@@ -390,48 +313,4 @@ fun GroupPickerScreen(agentId: String) {
     }
 }
 
-/** All /thread/<id> links in the page DOM, shown or hidden in the sidebar. */
-private val SCAN_CHATS_JS = """
-(function(){
-  function norm(s){return (s||'').replace(/\s+/g,' ').trim();}
-  var seen={}, out=[];
-  [].slice.call(document.querySelectorAll('a[href]')).forEach(function(a){
-    var href=a.href||'';
-    if(!/muse\.ai\/thread\/[A-Za-z0-9_-]+/.test(href)) return;
-    if(/\/thread\/new(\/|$|\?|#)/.test(href)) return;
-    var clean=href.split('#')[0].split('?')[0];
-    if(seen[clean]) return; seen[clean]=1;
-    var raw=(a.innerText||a.textContent||'');
-    var first=norm(raw.split('\n').filter(function(l){return norm(l);})[0]||'');
-    var title=first||norm(a.getAttribute('aria-label')||a.title||'');
-    out.push({t:title.slice(0,60), u:clean});
-  });
-  return JSON.stringify(out.slice(0,30));
-})()
-""".trimIndent()
 
-/** Click the hamburger/sidebar toggle so the chat list renders. */
-private val OPEN_SIDEBAR_JS = """
-(function(){
-  function norm(s){return (s||'').replace(/\s+/g,' ').trim();}
-  function label(e){return ((e.getAttribute('aria-label')||'')+' '+(e.title||'')+' '+norm(e.innerText||e.textContent||'')).toLowerCase();}
-  var els=[].slice.call(document.querySelectorAll('button,[role="button"],a'));
-  var t=els.filter(function(b){
-    var r=b.getBoundingClientRect();
-    return r.width>0&&r.top<220&&/(menu|sidebar|navigation|hamburger|chat list|history|open panel|toggle|chats)/.test(label(b))
-      && !/more|options|search|send|attach|settings|new/.test(label(b));
-  }).sort(function(a,b){return a.getBoundingClientRect().left-b.getBoundingClientRect().left;})[0];
-  if(!t){
-    t=els.filter(function(b){
-      var r=b.getBoundingClientRect();
-      return r.width>0&&r.top<160&&r.left<100&&r.width<84&&r.height<84&&!norm(b.innerText||'');
-    })[0];
-  }
-  if(!t) return 'none';
-  ['pointerdown','mousedown','pointerup','mouseup'].forEach(function(x){
-    t.dispatchEvent(new MouseEvent(x,{bubbles:true,cancelable:true,view:window}));
-  });
-  t.click();
-  return 'clicked';
-})()
-""".trimIndent()
