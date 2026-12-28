@@ -60,6 +60,11 @@ object ReplyEngine {
     private val webViews = mutableMapOf<String, WebView>()
     private val jobs = mutableMapOf<String, Job>()
     private val ensuringGroup = mutableSetOf<String>()
+    // Session keepalive (v0.4.0, Mikasa died after a while until group URL
+    // restart): last successful page ping and last forced reload per agent.
+    private val pingOkAt = mutableMapOf<String, Long>()
+    private val pingSentAt = mutableMapOf<String, Long>()
+    private val reloadedAt = mutableMapOf<String, Long>()
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -249,8 +254,10 @@ object ReplyEngine {
             wv.webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView, url: String?) {
                     SessionProfile.flush(view)
-                    // Idle sessions pause their JS timers instead of competing with the UI.
-                    main.postDelayed({ if (agentId !in jobs) view.onPause() }, 4_000)
+                    // v0.4.0: do NOT pause idle sessions. Paused JS timers let
+                    // the muse.ai session go stale (Mikasa stopped after a
+                    // while; reopening the group URL revived her). Connected
+                    // sessions stay resumed; watchdog pings/reloads them.
                 }
 
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -298,7 +305,7 @@ object ReplyEngine {
         if (!Store.connected(agentId) || agentId in jobs) return
         migratePoisonedGroup(agentId)
         val wv = webViewFor(agentId) ?: return
-        wv.onResume()
+        wv.onResume(); wv.resumeTimers()
         val saved = manualGroupUrl(agentId) ?: savedGroupUrl(agentId)
         when {
             saved != null -> {
@@ -325,7 +332,7 @@ object ReplyEngine {
         fun done(status: String) {
             setGroupStatus(agentId, status)
             ensuringGroup.remove(agentId)
-            if (agentId !in jobs) wv.onPause()
+            wv.onResume()
         }
         eval(wv, probeJs) { res ->
             if (agentId in jobs) { ensuringGroup.remove(agentId); return@eval }
@@ -398,6 +405,38 @@ object ReplyEngine {
                     finish(job, if (job.submitted) "UNKNOWN:stalled, check muse.ai" else "FAILED:stalled (tap to retry)")
                 }
             }
+            // Session keepalive: revive missing/paused/dead session pages.
+            Store.agents.filter { Store.connected(it.id) }.forEach { a ->
+                val wv = webViews[a.id]
+                if (wv == null) { prewarm(a.id); return@forEach }
+                wv.onResume(); wv.resumeTimers()
+                if (a.id in jobs) return@forEach
+                val saved = manualGroupUrl(a.id) ?: savedGroupUrl(a.id)
+                val cur = wv.url.orEmpty()
+                if (saved != null && !sameUrl(cur, saved) &&
+                    !cur.contains("login", true) && !cur.contains("auth", true) &&
+                    now - (reloadedAt[a.id] ?: 0L) > 60_000
+                ) {
+                    // Page drifted off the group chat (or never loaded it).
+                    // Never yank a login/auth page away from the user.
+                    wv.loadUrl(saved); reloadedAt[a.id] = now; return@forEach
+                }
+                val sent = pingSentAt[a.id] ?: 0L
+                val ok = pingOkAt[a.id] ?: 0L
+                if (sent > ok && now - sent > 30_000 && now - (reloadedAt[a.id] ?: 0L) > 120_000) {
+                    // Page stopped answering JS: reload its group chat, the
+                    // same restart that revived Mikasa manually.
+                    Log.d(TAG, "${a.id} keepalive: page not answering, reloading group chat")
+                    reloadedAt[a.id] = now
+                    wv.loadUrl(saved ?: SessionProfile.HOME)
+                    pingSentAt[a.id] = now
+                } else if (now - sent >= 15_000) {
+                    pingSentAt[a.id] = now
+                    eval(wv, "document.readyState") { r ->
+                        if (r.isNotEmpty()) pingOkAt[a.id] = SystemClock.elapsedRealtime()
+                    }
+                }
+            }
             Store.continueChainIfIdle()
             processAll()
         }
@@ -451,7 +490,7 @@ object ReplyEngine {
         val wv = webViewFor(agentId) ?: return // stays queued until the UI is attached
         val job = Job(exec.id, agentId, msg.conversationId, msg.id, Store.deliveryText(msg, agentId), wv)
         jobs[agentId] = job
-        wv.onResume()
+        wv.onResume(); wv.resumeTimers()
         stage(job, "group chat")
         ensureGroup(job)
     }
@@ -486,8 +525,7 @@ object ReplyEngine {
             }, delay)
         } else setState(job.execId, state)
         jobs.remove(job.agentId)
-        val queued = Store.executions.any { it.agentId == job.agentId && it.state == "QUEUED" }
-        if (!queued) job.web.onPause()
+        job.web.onResume() // keep session alive between jobs (see above)
         main.post { process(job.agentId) }
     }
 
