@@ -15,6 +15,8 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.*
@@ -233,7 +235,10 @@ fun GroupPickerScreen(agentId: String) {
     // hidden) sidebar DOM. So scan the DOM for /thread/ links and show them
     // as a native list here; "group" is auto-opened when found.
     var chatLinks by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    var autoOpened by remember { mutableStateOf(false) }
+    // v0.2.16: auto selection OFF (user order). Nothing opens by itself;
+    // the user taps a chat in the list, then Save. Scan pauses after a tap
+    // so the page/list stay stable while selecting.
+    var selectedUrl by remember { mutableStateOf<String?>(null) }
     var scanNote by remember { mutableStateOf("Chat list khujtesi…") }
 
     // Hidden engine WebView must not fight the visible one for the session.
@@ -241,7 +246,8 @@ fun GroupPickerScreen(agentId: String) {
 
     LaunchedEffect(agentId) {
         while (true) {
-            delay(1200)
+            delay(2500)
+            if (selectedUrl != null) continue
             val wv = webView ?: continue
             wv.evaluateJavascript(SCAN_CHATS_JS) { raw ->
                 val text = runCatching { org.json.JSONObject("{\"v\":$raw}").getString("v") }.getOrDefault("")
@@ -254,15 +260,11 @@ fun GroupPickerScreen(agentId: String) {
                     if (url.isNotBlank() && found.none { it.second == url }) found.add(title to url)
                 }
                 if (found.isNotEmpty()) {
-                    chatLinks = found
-                    scanNote = "${found.size} ta side chat paisi — 'group' tap koro, ba auto khula hole Save dao"
-                    val group = found.firstOrNull { it.first.trim().equals("group", true) }
-                    if (group != null && !autoOpened && !currentUrl.startsWith(group.second)) {
-                        autoOpened = true
-                        scanNote = "'group' chat paisi, khultesi… khulle niche Save dao"
-                        loading = true
-                        wv.loadUrl(group.second)
-                    }
+                    // Stable list: keep existing order, append only new
+                    // chats; never reshuffle under the user's finger.
+                    val merged = chatLinks + found.filter { f -> chatLinks.none { it.second == f.second } }
+                    if (merged != chatLinks) chatLinks = merged
+                    scanNote = "${merged.size} ta side chat paisi — nije 'group' chat ta tap koro, tarpor Save dao"
                 }
             }
         }
@@ -276,7 +278,7 @@ fun GroupPickerScreen(agentId: String) {
     Column(Modifier.fillMaxSize()) {
         TopBar("${agent.name} group chat", "Ekbar select koro · @${agent.handle}") {}
         Note(
-            "Chat list ekhanei dekhabe. \"group\" chat auto khula hole niche Save dao; na khulle list theke 'group' tap koro. Ekbar-i lagbe.",
+            "Manual selection: niche list theke nije 'group' chat ta tap koro, khulle Save dao. Auto kichu khulbe na. Ekbar-i lagbe.",
             Icons.Outlined.VerifiedUser,
         )
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -340,12 +342,20 @@ fun GroupPickerScreen(agentId: String) {
         )
         if (chatLinks.isNotEmpty()) {
             Column(
-                Modifier.padding(horizontal = 12.dp).fillMaxWidth().heightIn(max = 150.dp),
+                Modifier.padding(horizontal = 12.dp).fillMaxWidth().heightIn(max = 190.dp)
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                chatLinks.take(4).forEach { (title, url) ->
-                    SoftButton(if (title.trim().equals("group", true)) "★ $title" else title) {
+                chatLinks.forEach { (title, url) ->
+                    val mark = when {
+                        url == selectedUrl -> "✓ "
+                        title.trim().equals("group", true) -> "★ "
+                        else -> ""
+                    }
+                    SoftButton(mark + title) {
+                        selectedUrl = url
                         loading = true
+                        scanNote = "'$title' khultesi… khulle niche Save dao"
                         webView?.loadUrl(url)
                     }
                 }
@@ -359,7 +369,7 @@ fun GroupPickerScreen(agentId: String) {
                 // No list route exists: home + open the sidebar in-page so
                 // /thread/ links render into the DOM for the scan above.
                 loading = true
-                autoOpened = false
+                selectedUrl = null
                 scanNote = "Chat list khujtesi…"
                 webView?.loadUrl(SessionProfile.HOME)
                 webView?.postDelayed({ webView?.evaluateJavascript(OPEN_SIDEBAR_JS, null) }, 2500)
