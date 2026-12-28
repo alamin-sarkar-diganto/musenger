@@ -262,6 +262,18 @@ fun GroupPickerScreen(agentId: String) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TextButton({ Nav.back() }) { Text("Close") }
+            // v0.3.4: force-visible hamburger still rendered invisible on
+            // phone, so the picker toolbar gets a native Chats button.
+            // User taps it; JS clicks muse.ai's chat-switcher trigger to
+            // open the chat list. Selection stays manual: user taps the
+            // "group" row, then "Select this chat".
+            TextButton({
+                webView?.evaluateJavascript(OPEN_CHATS_JS) { result ->
+                    if (result == "\"missing\"") {
+                        Nav.snack("Chat list button page e pai nai. Reload chapo.")
+                    }
+                }
+            }) { Text("Chats") }
             TextButton({ webView?.loadUrl(SessionProfile.HOME) }) { Text("Home") }
             TextButton({ webView?.let { if (it.canGoBack()) it.goBack() } }) { Text("Back") }
             TextButton({ error = ""; webView?.reload() }) { Text("Reload") }
@@ -447,5 +459,27 @@ private const val PICKER_CHROME_JS = """
   if(!window.__musengerChromeFix){
     window.__musengerChromeFix=setInterval(fix,1200);
   }
+})()
+"""
+
+/**
+ * Picker-only (v0.3.4): native toolbar "Chats" button. Runs only when the
+ * user taps it. Clicks muse.ai's chat-switcher trigger (proven in DOM at
+ * 12,12 by phone diagnostics, but invisible in the WebView) with a real
+ * pointer/mouse sequence so React handlers fire, opening the chat list.
+ * The user then manually taps the "group" row and "Select this chat".
+ */
+private const val OPEN_CHATS_JS = """
+(function(){
+  var el=document.querySelector('[data-testid="hatch-chat-switcher-trigger"]');
+  if(!el) return 'missing';
+  var r=el.getBoundingClientRect();
+  var x=r.left+r.width/2, y=r.top+r.height/2;
+  ['pointerdown','mousedown','pointerup','mouseup','click'].forEach(function(t){
+    var Ctor=t.indexOf('pointer')===0?PointerEvent:MouseEvent;
+    el.dispatchEvent(new Ctor(t,{bubbles:true,cancelable:true,view:window,
+      clientX:x,clientY:y,pointerId:1,pointerType:'touch',isPrimary:true}));
+  });
+  return 'clicked';
 })()
 """
