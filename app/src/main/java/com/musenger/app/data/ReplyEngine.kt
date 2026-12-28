@@ -1238,11 +1238,27 @@ object ReplyEngine {
             count[k]=(count[k]||0)+1;
             return count[k]>(snap.seen[k]||0);
           });
+          // Locate OUR sent message. v0.3.4 bug (Rem stuck "sent, reply
+          // ashtese", Mikasa fine): substring match on a short sent text
+          // ("hi") also matched the short reply itself ("hi jaan"), so
+          // sentIdx landed ON the reply and i>sentIdx excluded it forever.
+          // Mikasa's "Hi beb" escaped only by capital H. Match exactly, or
+          // a user-role node containing the text; never an assistant node.
           var sentIdx=-1;
           nodes.forEach(function(n,i){
-            if(isNew[i]&&norm(nodeText(n)).indexOf(sentNorm.slice(0,40))>=0) sentIdx=i;
+            if(norm(nodeText(n))===sentNorm&&nodeRole(n)!=='assistant') sentIdx=i;
           });
-          var fresh=nodes.filter(function(n,i){return isNew[i]&&i>sentIdx&&nodeRole(n)!=='user';});
+          if(sentIdx<0) nodes.forEach(function(n,i){
+            if(nodeRole(n)==='user'&&norm(nodeText(n)).indexOf(sentNorm.slice(0,40))>=0) sentIdx=i;
+          });
+          // Anything after our sent message is fresh by position, even if an
+          // identical short reply ("hi jaan") already exists in history and
+          // virtualisation unmounted the old copy, which made the snapshot
+          // hash count fail to rise. Before/without a sent node, snapshot
+          // newness still guards against history.
+          var fresh=nodes.filter(function(n,i){
+            return nodeRole(n)!=='user'&&i>sentIdx&&(sentIdx>=0||isNew[i]);
+          });
           var assistants=fresh.filter(function(n){return nodeRole(n)==='assistant';});
           // If this page marks assistant messages at all, accept nothing else (task/thinking cards).
           var marked=nodes.some(function(n){return nodeRole(n)==='assistant';});
