@@ -87,6 +87,10 @@ fun AgentProfileScreen(id: String) {
                     Icons.Outlined.VerifiedUser, "Associated session",
                     (a.sessionNo?.let { "Session $it" } ?: "No session") + " · ${Store.status(id)} (local state)",
                 )
+                SettingRow(
+                    Icons.Outlined.Groups, "Group chat",
+                    com.musenger.app.data.ReplyEngine.groupStatus(id),
+                )
             }
             Note("Renaming or changing the avatar never breaks conversation history.")
         }

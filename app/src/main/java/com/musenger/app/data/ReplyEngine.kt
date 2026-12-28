@@ -42,6 +42,12 @@ object ReplyEngine {
         var groupTries = 0
         var renameTries = 0
         var groupReady = false
+        var verifiedGroup = false
+        var sidebarTries = 0
+        var createTries = 0
+        var beforeUrl = ""
+        var beforeTitle = ""
+        var beforeChars = 0
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -51,7 +57,6 @@ object ReplyEngine {
     private val webViews = mutableMapOf<String, WebView>()
     private val jobs = mutableMapOf<String, Job>()
     private val ensuringGroup = mutableSetOf<String>()
-    private val rootGroupReady = mutableSetOf<String>()
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -68,18 +73,55 @@ object ReplyEngine {
     private fun groupRenamed(agentId: String): Boolean = groupPrefs()?.getBoolean(groupKey(agentId) + "_named", false) ?: false
     private fun saveGroupUrl(agentId: String, url: String?) {
         if (url.isNullOrBlank() || !isConcreteChat(url)) return
+        if (sameUrl(url, knownMainUrl(agentId))) {
+            setGroupStatus(agentId, "group: main chat URL save block kora hoise")
+            return
+        }
         groupPrefs()?.edit()?.putString(groupKey(agentId), cleanUrl(url))?.apply()
         Log.d(TAG, "$agentId group chat saved")
     }
     private fun markGroupNamed(agentId: String) {
         groupPrefs()?.edit()?.putBoolean(groupKey(agentId) + "_named", true)?.apply()
     }
+    /** Last group-formation result, shown in Agents and logged as stage reason. */
+    fun groupStatus(agentId: String): String =
+        groupPrefs()?.getString(groupKey(agentId) + "_status", null) ?: "group chat: ekhono check hoy nai"
+    private fun setGroupStatus(agentId: String, status: String) {
+        groupPrefs()?.edit()?.putString(groupKey(agentId) + "_status", status)?.apply()
+        Log.d(TAG, "$agentId group-status: $status")
+    }
+    private fun knownMainUrl(agentId: String): String? =
+        groupPrefs()?.getString(groupKey(agentId) + "_main", null)
+    private fun recordMainUrl(agentId: String, url: String) {
+        if (!isConcreteChat(url)) return
+        groupPrefs()?.edit()?.putString(groupKey(agentId) + "_main", cleanUrl(url))?.apply()
+        // A saved "group" URL that is actually the main chat is poisoned: drop it.
+        if (sameUrl(savedGroupUrl(agentId), url)) {
+            groupPrefs()?.edit()?.remove(groupKey(agentId))?.remove(groupKey(agentId) + "_named")?.apply()
+            setGroupStatus(agentId, "group: purano saved URL main chat chilo, clear kora hoise")
+        }
+    }
+    /**
+     * v0.2.8 could save the MAIN chat URL as the group URL (rename-fail path
+     * saved whatever page was open). An unnamed saved URL from before v0.2.9 is
+     * therefore untrusted: clear it once and re-form the group chat.
+     */
+    private fun migratePoisonedGroup(agentId: String) {
+        val prefs = groupPrefs() ?: return
+        val key = groupKey(agentId)
+        if (prefs.getBoolean(key + "_v29", false)) return
+        val e = prefs.edit().putBoolean(key + "_v29", true)
+        if (savedGroupUrl(agentId) != null && !groupRenamed(agentId)) {
+            e.remove(key)
+            setGroupStatus(agentId, "group: v0.2.8 er unnamed saved URL clear (main chat hote pare)")
+        }
+        e.apply()
+    }
     private fun forgetGroup(agentId: String) {
         val prefs = groupPrefs() ?: return
         val e = prefs.edit()
         prefs.all.keys.filter { it.startsWith("group_${agentId}_") }.forEach { e.remove(it) }
         e.apply()
-        rootGroupReady.remove(agentId)
     }
     private fun cleanUrl(url: String) = url.substringBefore('#').substringBefore('?').trimEnd('/')
     private fun isConcreteChat(url: String): Boolean {
@@ -123,7 +165,9 @@ object ReplyEngine {
         if (wv.parent === h) return
         (wv.parent as? ViewGroup)?.removeView(wv)
         // Small render surface: full-screen hidden pages were the biggest GPU/CPU cost.
-        h.addView(wv, 0, ViewGroup.LayoutParams(540, 960))
+        // 1080px wide = a normal phone CSS width; 540px collapsed the page so
+        // the sidebar / new-chat controls never rendered for group formation.
+        h.addView(wv, 0, ViewGroup.LayoutParams(1080, 1440))
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -188,6 +232,7 @@ object ReplyEngine {
 
     fun prewarm(agentId: String) {
         if (!Store.connected(agentId) || agentId in jobs) return
+        migratePoisonedGroup(agentId)
         val wv = webViewFor(agentId) ?: return
         wv.onResume()
         val saved = savedGroupUrl(agentId)
@@ -204,12 +249,19 @@ object ReplyEngine {
         }
     }
 
-    /** On login/session: find or create the "group" side chat, then pause idle. */
-    private fun ensureGroupIdle(agentId: String, tries: Int) {
+    /**
+     * On login/session: find or create the "group" side chat, then pause idle.
+     * Strict: a chat only counts as group when its title is "group", it is the
+     * saved verified URL, or a new-chat click provably navigated away from the
+     * page that was open before the click. Anything else is recorded as the
+     * main chat and never used.
+     */
+    private fun ensureGroupIdle(agentId: String, tries: Int, beforeUrl: String = "", beforeTitle: String = "", beforeChars: Int = 0, viaGroupLink: Boolean = false) {
         if (agentId in jobs || !Store.connected(agentId)) return
-        if (tries == 0 && !ensuringGroup.add(agentId)) return
+        if (tries == 0 && beforeUrl.isEmpty() && !ensuringGroup.add(agentId)) return
         val wv = webViews[agentId] ?: run { ensuringGroup.remove(agentId); return }
-        fun done() {
+        fun done(status: String) {
+            setGroupStatus(agentId, status)
             ensuringGroup.remove(agentId)
             if (agentId !in jobs) wv.onPause()
         }
@@ -217,21 +269,52 @@ object ReplyEngine {
             if (agentId in jobs) { ensuringGroup.remove(agentId); return@eval }
             val o = runCatching { JSONObject(res) }.getOrNull()
             val url = o?.optString("url").orEmpty()
+            val title = o?.optString("title").orEmpty()
+            val chars = o?.optInt("chars") ?: 0
             val saved = savedGroupUrl(agentId)
+            val freshNav = beforeUrl.isNotEmpty() && !sameUrl(url, beforeUrl)
             when {
-                o == null || o.optBoolean("login") -> done()
-                saved != null && sameUrl(url, saved) -> { saveGroupUrl(agentId, url); done() }
-                o.optString("title").equals("group", true) && isConcreteChat(url) -> {
-                    saveGroupUrl(agentId, url); markGroupNamed(agentId); done()
+                o == null -> done("group fail: page probe pai nai")
+                o.optBoolean("login") -> done("group fail: login page, session nai")
+                title.equals("group", true) && isConcreteChat(url) -> {
+                    saveGroupUrl(agentId, url); markGroupNamed(agentId)
+                    done("group connected: 'group' chat khula ache")
                 }
+                saved != null && sameUrl(url, saved) && !sameUrl(url, knownMainUrl(agentId)) ->
+                    done("group connected: saved group chat khula ache")
+                freshNav && isConcreteChat(url) && !viaGroupLink -> {
+                    // New-chat click provably left the old page: dedicated chat.
+                    saveGroupUrl(agentId, url)
+                    renameGroupIdle(agentId, 0)
+                }
+                freshNav && !viaGroupLink && o.optBoolean("composer") && chars < beforeChars / 2 + 400 -> {
+                    renameGroupIdle(agentId, 0)
+                }
+                beforeUrl.isNotEmpty() && tries >= 3 -> {
+                    if (isConcreteChat(url) && !title.equals("group", true)) recordMainUrl(agentId, url)
+                    done(
+                        if (viaGroupLink) "group fail: group link click e 'group' chat khule nai, pathano hoy nai"
+                        else "group fail: new chat click e page bodlay nai (main chat ei chilo), pathano hoy nai"
+                    )
+                }
+                beforeUrl.isNotEmpty() ->
+                    main.postDelayed({ ensureGroupIdle(agentId, tries + 1, beforeUrl, beforeTitle, beforeChars, viaGroupLink) }, 800)
                 o.optBoolean("groupLink") -> eval(wv, clickGroupJs) {
-                    main.postDelayed({ ensureGroupIdle(agentId, tries + 1) }, 900)
+                    main.postDelayed({ ensureGroupIdle(agentId, tries + 1, url, title, chars, viaGroupLink = true) }, 900)
                 }
-                tries >= 6 -> done()
+                tries >= 8 -> {
+                    if (isConcreteChat(url) && !title.equals("group", true)) recordMainUrl(agentId, url)
+                    done("group fail: sidebar/new-chat control pai nai")
+                }
+                !o.optBoolean("newChat") -> eval(wv, openSidebarJs) { r ->
+                    setGroupStatus(agentId, "group: sidebar khultese ($r)")
+                    main.postDelayed({ ensureGroupIdle(agentId, tries + 1) }, 800)
+                }
                 else -> eval(wv, clickNewChatJs) { clicked ->
                     if (clicked == "clicked") {
-                        main.postDelayed({ renameGroupIdle(agentId, 0) }, 900)
-                    } else done()
+                        setGroupStatus(agentId, "group: new chat click, navigation verify kortese")
+                        main.postDelayed({ ensureGroupIdle(agentId, 0, url, title, chars) }, 1000)
+                    } else main.postDelayed({ ensureGroupIdle(agentId, tries + 1) }, 800)
                 }
             }
         }
@@ -241,23 +324,30 @@ object ReplyEngine {
         if (agentId in jobs) { ensuringGroup.remove(agentId); return }
         val wv = webViews[agentId] ?: run { ensuringGroup.remove(agentId); return }
         eval(wv, renameJs) { res ->
-            when {
-                res == "done" -> {
-                    markGroupNamed(agentId)
-                    saveGroupUrl(agentId, wv.url)
-                    rootGroupReady.add(agentId)
-                    ensuringGroup.remove(agentId)
-                    if (agentId !in jobs) wv.onPause()
-                }
-                tries < 4 -> main.postDelayed({ renameGroupIdle(agentId, tries + 1) }, 550)
-                else -> {
-                    // Dedicated chat exists even if the rename UI was not found;
-                    // its URL is saved so messages still never touch main chat.
-                    saveGroupUrl(agentId, wv.url)
-                    rootGroupReady.add(agentId)
-                    ensuringGroup.remove(agentId)
-                    if (agentId !in jobs) wv.onPause()
-                }
+            if (res == "done") {
+                // Verify the rename actually landed before claiming "group".
+                main.postDelayed({
+                    eval(wv, probeJs) { probe ->
+                        val o = runCatching { JSONObject(probe) }.getOrNull()
+                        val url = o?.optString("url").orEmpty()
+                        if (o?.optString("title").equals("group", true)) {
+                            saveGroupUrl(agentId, url); markGroupNamed(agentId)
+                            setGroupStatus(agentId, "group connected: notun chat rename hoye 'group'")
+                        } else {
+                            saveGroupUrl(agentId, url)
+                            setGroupStatus(agentId, "group: dedicated chat ready, rename verify hoy nai")
+                        }
+                        ensuringGroup.remove(agentId)
+                        if (agentId !in jobs) wv.onPause()
+                    }
+                }, 700)
+            } else if (tries < 4) {
+                main.postDelayed({ renameGroupIdle(agentId, tries + 1) }, 550)
+            } else {
+                saveGroupUrl(agentId, wv.url)
+                setGroupStatus(agentId, "group: dedicated chat ready, rename UI pai nai")
+                ensuringGroup.remove(agentId)
+                if (agentId !in jobs) wv.onPause()
             }
         }
     }
@@ -325,7 +415,11 @@ object ReplyEngine {
             job.reloaded = true
             stage(job, "retrying")
             job.groupReady = false
+            job.verifiedGroup = false
             job.groupTries = 0
+            job.createTries = 0
+            job.beforeUrl = ""
+
             job.web.loadUrl(savedGroupUrl(job.agentId) ?: SessionProfile.HOME)
             later(job, 600) { ensureGroup(job) }
         } else finish(job, "FAILED:$reason (tap kore retry)")
@@ -355,28 +449,58 @@ object ReplyEngine {
     }
 
     /**
-     * Gate before any inject: the session must be sitting in this account's
-     * "group" side chat. No group chat = honest failure, never main chat.
+     * Gate before any inject: the session must provably be in this account's
+     * "group" side chat. Proof is one of: title == "group" on a concrete chat,
+     * the saved verified group URL, or a new-chat click that navigated away
+     * from the page open before the click. No proof = honest failure with the
+     * reason in the bubble stage, never a main-chat send. (v0.2.8 bug: a
+     * rename-fail path marked the agent ready on whatever page was open, so
+     * messages went to main chat and its URL got saved as the group URL.)
      */
     private fun ensureGroup(job: Job) {
         if (!alive(job)) return
+        migratePoisonedGroup(job.agentId)
         eval(job.web, probeJs) { res ->
             if (!alive(job)) return@eval
             val o = runCatching { JSONObject(res) }.getOrNull()
             val url = o?.optString("url").orEmpty().ifEmpty { job.web.url.orEmpty() }
+            val title = o?.optString("title").orEmpty()
+            val chars = o?.optInt("chars") ?: 0
             val saved = savedGroupUrl(job.agentId)
             val composer = o?.optBoolean("composer") ?: false
+            fun ready(reason: String) {
+                job.groupReady = true
+                job.verifiedGroup = true
+                setGroupStatus(job.agentId, "group connected: $reason")
+                stage(job, "group ready")
+                if (composer) inject(job) else waitForComposer(job, 0)
+            }
             when {
-                o != null && o.optBoolean("login") && job.groupTries >= 8 ->
+                o == null -> failOrReload(job, "group fail: page probe pai nai")
+                o.optBoolean("login") && job.groupTries >= 8 ->
                     finish(job, "FAILED:login expired, abar login koro")
-                saved != null && sameUrl(url, saved) -> {
-                    job.groupReady = true
-                    if (composer) inject(job) else waitForComposer(job, 0)
-                }
-                o?.optString("title").equals("group", true) && isConcreteChat(url) -> {
+                title.equals("group", true) && isConcreteChat(url) -> {
                     saveGroupUrl(job.agentId, url); markGroupNamed(job.agentId)
-                    job.groupReady = true
-                    if (composer) inject(job) else waitForComposer(job, 0)
+                    ready("'group' chat e ache")
+                }
+                saved != null && sameUrl(url, saved) && !sameUrl(url, knownMainUrl(job.agentId)) ->
+                    ready("saved group chat e ache")
+                saved != null && sameUrl(url, knownMainUrl(job.agentId)) -> {
+                    recordMainUrl(job.agentId, url)
+                    stage(job, "group: saved URL main chilo, clear")
+                    ensureGroup(job)
+                }
+                job.beforeUrl.isNotEmpty() && !sameUrl(url, job.beforeUrl) &&
+                    isConcreteChat(url) && job.createTries > 0 -> {
+                    // New-chat click provably left the old (main) page.
+                    saveGroupUrl(job.agentId, url)
+                    job.verifiedGroup = true
+                    renameGroup(job)
+                }
+                job.beforeUrl.isNotEmpty() && !sameUrl(url, job.beforeUrl) &&
+                    composer && chars < job.beforeChars / 2 + 400 && job.createTries > 0 -> {
+                    job.verifiedGroup = true
+                    renameGroup(job)
                 }
                 saved != null && job.groupTries < 10 -> {
                     stage(job, "group chat khultese")
@@ -385,33 +509,82 @@ object ReplyEngine {
                     later(job, 700) { ensureGroup(job) }
                 }
                 saved != null -> {
-                    // Saved group chat is gone; forget it and create a fresh one.
                     forgetGroup(job.agentId)
+                    migratePoisonedGroup(job.agentId)
                     job.groupTries = 0
+                    stage(job, "group: saved chat nai, notun banaitese")
                     ensureGroup(job)
                 }
-                job.agentId in rootGroupReady && composer -> {
-                    job.groupReady = true
-                    inject(job)
-                }
-                o?.optBoolean("groupLink") == true && job.groupTries < 6 -> {
-                    stage(job, "group chat khultese")
+                o.optBoolean("groupLink") && job.groupTries < 6 -> {
+                    stage(job, "group link click")
                     job.groupTries++
+                    job.beforeUrl = url; job.beforeTitle = title; job.beforeChars = chars
                     eval(job.web, clickGroupJs) { later(job, 900) { ensureGroup(job) } }
                 }
-                job.groupTries >= 12 ->
-                    finish(job, "FAILED:group chat khula gelo na, main chat e pathai nai (tap kore retry)")
+                job.createTries >= 2 ->
+                    finish(job, "FAILED:group fail [new-chat-no-change] main chat e pathai nai (tap kore retry)")
+                job.groupTries >= 14 ->
+                    finish(job, "FAILED:group fail [control-pai-nai] main chat e pathai nai (tap kore retry)")
+                !o.optBoolean("newChat") && job.sidebarTries < 3 -> {
+                    stage(job, "group: sidebar khultese")
+                    job.sidebarTries++
+                    job.groupTries++
+                    eval(job.web, openSidebarJs) { later(job, 800) { ensureGroup(job) } }
+                }
                 else -> {
                     stage(job, "group chat banaitese")
                     job.groupTries++
+                    job.beforeUrl = url; job.beforeTitle = title; job.beforeChars = chars
                     eval(job.web, clickNewChatJs) { clicked ->
                         if (!alive(job)) return@eval
-                        if (clicked == "clicked") later(job, 900) { renameGroup(job) }
-                        else if (job.groupTries < 4) {
+                        if (clicked == "clicked") {
+                            job.createTries++
+                            stage(job, "group: new chat click, verify")
+                            later(job, 1000) { verifyCreate(job, 0) }
+                        } else if (job.groupTries < 6) {
                             if (job.web.url == null) job.web.loadUrl(SessionProfile.HOME)
                             later(job, 900) { ensureGroup(job) }
-                        } else finish(job, "FAILED:group chat khula gelo na, main chat e pathai nai (tap kore retry)")
+                        } else finish(job, "FAILED:group fail [new-chat-control-pai-nai] main chat e pathai nai (tap kore retry)")
                     }
+                }
+            }
+        }
+    }
+
+    /** After a new-chat click the page MUST have changed; otherwise it was main chat. */
+    private fun verifyCreate(job: Job, tries: Int) {
+        eval(job.web, probeJs) { res ->
+            if (!alive(job)) return@eval
+            val o = runCatching { JSONObject(res) }.getOrNull()
+            val url = o?.optString("url").orEmpty()
+            val title = o?.optString("title").orEmpty()
+            val chars = o?.optInt("chars") ?: 0
+            when {
+                title.equals("group", true) && isConcreteChat(url) -> {
+                    saveGroupUrl(job.agentId, url); markGroupNamed(job.agentId)
+                    job.groupReady = true; job.verifiedGroup = true
+                    setGroupStatus(job.agentId, "group connected: 'group' chat")
+                    waitForComposer(job, 0)
+                }
+                !sameUrl(url, job.beforeUrl) && isConcreteChat(url) -> {
+                    saveGroupUrl(job.agentId, url)
+                    job.verifiedGroup = true
+                    renameGroup(job)
+                }
+                !sameUrl(url, job.beforeUrl) && (o?.optBoolean("composer") == true) &&
+                    chars < job.beforeChars / 2 + 400 -> {
+                    job.verifiedGroup = true
+                    renameGroup(job)
+                }
+                tries < 3 -> later(job, 800) { verifyCreate(job, tries + 1) }
+                else -> {
+                    if (isConcreteChat(url) && !title.equals("group", true)) recordMainUrl(job.agentId, url)
+                    setGroupStatus(job.agentId, "group fail: new chat click e page bodlay nai")
+                    if (job.createTries < 2 && job.sidebarTries < 3) {
+                        stage(job, "group: sidebar khule abar try")
+                        job.sidebarTries++
+                        eval(job.web, openSidebarJs) { later(job, 800) { ensureGroup(job) } }
+                    } else finish(job, "FAILED:group fail [new-chat-no-change] main chat e pathai nai (tap kore retry)")
                 }
             }
         }
@@ -419,27 +592,36 @@ object ReplyEngine {
 
     private fun renameGroup(job: Job) {
         if (!alive(job)) return
+        // Only reached with verifiedGroup: a provably dedicated chat.
         eval(job.web, renameJs) { res ->
             if (!alive(job)) return@eval
             when {
-                res == "done" -> {
-                    markGroupNamed(job.agentId)
-                    saveGroupUrl(job.agentId, job.web.url)
-                    rootGroupReady.add(job.agentId)
-                    job.groupReady = true
-                    waitForComposer(job, 0)
+                res == "done" -> later(job, 700) {
+                    eval(job.web, probeJs) { probe ->
+                        if (!alive(job)) return@eval
+                        val o = runCatching { JSONObject(probe) }.getOrNull()
+                        val url = o?.optString("url").orEmpty()
+                        if (o?.optString("title").equals("group", true)) {
+                            saveGroupUrl(job.agentId, url); markGroupNamed(job.agentId)
+                            setGroupStatus(job.agentId, "group connected: rename hoye 'group'")
+                        } else {
+                            saveGroupUrl(job.agentId, url)
+                            setGroupStatus(job.agentId, "group: dedicated chat, rename verify hoy nai")
+                            stage(job, "group ready (rename baki)")
+                        }
+                        job.groupReady = true
+                        waitForComposer(job, 0)
+                    }
                 }
                 job.renameTries < 4 -> {
                     job.renameTries++
                     later(job, 550) { renameGroup(job) }
                 }
                 else -> {
-                    // Rename UI not found: still a dedicated chat, URL saved,
-                    // messages stay out of main chat. Name is retried after reply.
                     saveGroupUrl(job.agentId, job.web.url)
-                    rootGroupReady.add(job.agentId)
+                    setGroupStatus(job.agentId, "group: dedicated chat, rename UI pai nai")
                     job.groupReady = true
-                    stage(job, "group chat ready (rename baki)")
+                    stage(job, "group ready (rename baki)")
                     waitForComposer(job, 0)
                 }
             }
@@ -462,6 +644,10 @@ object ReplyEngine {
     }
 
     private fun inject(job: Job) {
+        if (!job.verifiedGroup) {
+            finish(job, "FAILED:group fail [unverified] main chat e pathai nai (tap kore retry)")
+            return
+        }
         stage(job, "writing")
         eval(job.web, fillJs(job.text)) { res ->
             if (!alive(job)) return@eval
@@ -491,7 +677,7 @@ object ReplyEngine {
             if (!alive(job)) return@eval
             when {
                 res != "yes" -> {
-                    saveGroupUrl(job.agentId, job.web.url)
+                    if (job.verifiedGroup) saveGroupUrl(job.agentId, job.web.url)
                     setState(job.execId, "SENT_WAITING_REPLY")
                     later(job, POLL_MS) { pollReply(job, SystemClock.elapsedRealtime(), "", 0) }
                 }
@@ -516,7 +702,7 @@ object ReplyEngine {
             val done = (same >= 5 && !streaming) || same >= 32
             when {
                 done -> {
-                    saveGroupUrl(job.agentId, job.web.url)
+                    if (job.verifiedGroup) saveGroupUrl(job.agentId, job.web.url)
                     Store.addAgentReply(job.agentId, job.conversationId, job.messageId, text)
                     finish(job, "REPLIED")
                     if (!groupRenamed(job.agentId)) {
@@ -553,6 +739,25 @@ object ReplyEngine {
           return els[0]||null;
         }
         function norm(s){return (s||'').replace(/\s+/g,' ').trim();}
+        function label(e){return ((e.getAttribute('aria-label')||'')+' '+(e.title||'')+' '+(e.getAttribute('data-testid')||'')+' '+norm(e.innerText||e.textContent||'')).toLowerCase();}
+        function isGroupEl(e){
+          var t=norm(e.innerText||e.textContent||'').toLowerCase();
+          var a=norm(e.getAttribute('aria-label')||e.title||'').toLowerCase();
+          return t==='group'||a==='group'||(/^group(\s|[·\-–—:]|$)/.test(t)&&t.length<40);
+        }
+        function groupEls(){
+          return [].slice.call(document.querySelectorAll('a,button,[role="button"],[role="listitem"],li'))
+            .filter(function(e){return shown(e)&&isGroupEl(e);});
+        }
+        function newChatEl(){
+          var els=[].slice.call(document.querySelectorAll('a,button,[role="button"]'));
+          return els.filter(function(e){
+            if(!shown(e)||e.disabled) return false;
+            var s=label(e);
+            return /(new chat|new conversation|start new|create new|new side chat|side chat|\+ new)/.test(s)
+              && !/send|search|settings|group info/.test(s);
+          }).sort(function(a,b){return a.getBoundingClientRect().top-b.getBoundingClientRect().top;})[0]||null;
+        }
         function typed(c){return norm(c.tagName==='TEXTAREA'||c.tagName==='INPUT'?c.value:c.innerText);}
     """.trimIndent()
 
@@ -565,11 +770,9 @@ object ReplyEngine {
           var h=document.querySelector('h1,[data-testid*="title"],[class*="chat-title"],[class*="conversation-title"]');
           if(h) title=norm(h.innerText||h.textContent||'');
           if(!title) title=norm((document.title||'').replace(/\s*[-|].*$/,''));
-          var groupLink=[].slice.call(document.querySelectorAll('a,button,[role="button"],[role="listitem"],li')).some(function(e){
-            return shown(e)&&norm(e.innerText||e.textContent||'').toLowerCase()==='group';
-          });
           return JSON.stringify({
-            url: location.href, title: title, groupLink: groupLink,
+            url: location.href, title: title, groupLink: groupEls().length>0,
+            newChat: !!newChatEl(), chars: body.length,
             composer: !!composer(),
             login: !composer() && /log ?in|sign ?in|continue with/i.test(body)
           });
@@ -579,8 +782,8 @@ object ReplyEngine {
     private val clickGroupJs = """
         (function(){
           $findJs
-          var els=[].slice.call(document.querySelectorAll('a,button,[role="button"],[role="listitem"],li'));
-          var t=els.filter(function(e){return shown(e)&&norm(e.innerText||e.textContent||'').toLowerCase()==='group';})[0];
+          var els=groupEls();
+          var t=els.filter(function(e){return e.tagName==='A'&&e.href;})[0]||els[0];
           if(!t) return 'none';
           (t.closest('a,button,[role="button"]')||t).click();
           return 'clicked';
@@ -590,13 +793,31 @@ object ReplyEngine {
     private val clickNewChatJs = """
         (function(){
           $findJs
-          var els=[].slice.call(document.querySelectorAll('a,button,[role="button"]'));
-          var t=els.filter(function(e){
-            if(!shown(e)||e.disabled) return false;
-            var s=((e.getAttribute('aria-label')||'')+' '+(e.title||'')+' '+(e.getAttribute('data-testid')||'')+' '+norm(e.innerText||'')).toLowerCase();
-            return /(new chat|new conversation|start new|create new chat|new side chat|side chat)/.test(s)
-              && !/send|search|settings|group info/.test(s);
-          }).sort(function(a,b){return a.getBoundingClientRect().top-b.getBoundingClientRect().top;})[0];
+          var t=newChatEl();
+          if(!t) return 'none';
+          t.click();
+          return 'clicked';
+        })()
+    """.trimIndent()
+
+    /** Mobile layout hides the chat list behind a hamburger; open it first. */
+    private val openSidebarJs = """
+        (function(){
+          $findJs
+          if(groupEls().length>0||newChatEl()) return 'already';
+          var els=[].slice.call(document.querySelectorAll('button,[role="button"],a'));
+          var t=els.filter(function(b){
+            if(!shown(b)) return false;
+            var r=b.getBoundingClientRect();
+            return r.top<200&&/(menu|sidebar|navigation|hamburger|chat list|history|open panel|toggle)/.test(label(b))
+              && !/more|options|search|send|attach|settings/.test(label(b));
+          }).sort(function(a,b){return a.getBoundingClientRect().left-b.getBoundingClientRect().left;})[0];
+          if(!t){
+            t=els.filter(function(b){
+              var r=b.getBoundingClientRect();
+              return shown(b)&&r.top<140&&r.left<90&&r.width<80&&r.height<80&&!norm(b.innerText||'');
+            })[0];
+          }
           if(!t) return 'none';
           t.click();
           return 'clicked';
@@ -612,7 +833,6 @@ object ReplyEngine {
           $findJs
           var name='group';
           if(!composer()&&/log ?in|sign ?in|continue with/i.test(document.body?document.body.innerText:'')) return 'none';
-          function label(e){return ((e.getAttribute('aria-label')||'')+' '+(e.title||'')+' '+(e.getAttribute('data-testid')||'')+' '+norm(e.innerText||'')).toLowerCase();}
           // 1) rename input already open
           var inputs=[].slice.call(document.querySelectorAll('input[type="text"],input:not([type])')).filter(function(e){
             var hint=((e.getAttribute('placeholder')||'')+' '+(e.getAttribute('aria-label')||'')).toLowerCase();
