@@ -298,7 +298,7 @@ fun GroupPickerScreen(agentId: String) {
                 loading = true
                 webView?.loadUrl(SessionProfile.HOME)
             }
-            SoftButton(if (saved) "Save hoise ✓" else "Ei chat tai group — Save", Modifier.weight(2f)) {
+            SoftButton(if (saved) "Selected ✓" else "Select this chat", Modifier.weight(2f)) {
                 val url = webView?.url ?: currentUrl
                 val result = ReplyEngine.captureGroupUrl(agentId, url)
                 Nav.snack(result)
