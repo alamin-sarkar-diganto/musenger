@@ -117,7 +117,7 @@ fun GroupInfoScreen(id: String) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(Modifier.clickable { choosePhoto() }) { GroupAvatar(c, 72.dp) }
-                Text("Photo bodlate tap koro", color = Muted, fontSize = 12.sp)
+                Text("Tap to change photo", color = Muted, fontSize = 12.sp)
                 Text(c.title, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 8.dp))
                 Text("${c.memberIds.size} members · ${groupTheme(c.themeId).name} theme · Created locally", color = Muted, fontSize = 13.sp)
             }

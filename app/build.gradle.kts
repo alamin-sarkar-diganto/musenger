@@ -14,8 +14,8 @@ android {
         applicationId = "com.musenger.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 26
-        versionName = "0.3.5"
+        versionCode = 27
+        versionName = "0.3.6"
     }
     buildTypes {
         release {
@@ -39,6 +39,7 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.compose.ui)
+    implementation("androidx.compose.animation:animation")
     implementation(libs.androidx.compose.ui.graphics)
     implementation(libs.androidx.compose.material3)
     implementation(libs.androidx.compose.material.icons.extended)

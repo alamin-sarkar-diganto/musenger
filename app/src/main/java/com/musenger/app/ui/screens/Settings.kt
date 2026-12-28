@@ -104,7 +104,7 @@ fun NotificationsScreen() = Page("Notifications") {
     val context = LocalContext.current
     val previews = listOf("Name + message", "Name only", "Hidden")
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        Nav.snack(if (ok) "Notifications allowed" else "Permission dewa hoy nai")
+        Nav.snack(if (ok) "Notifications allowed" else "Permission not granted")
     }
     Panel {
         SwitchRow(Icons.Outlined.Group, "Group messages", "Replies in groups", AppPrefs.notifyGroup) { AppPrefs.notifyGroup = it }
@@ -133,9 +133,9 @@ fun PrivacyScreen() {
         Box(Modifier.weight(1f)) {
             Page("Privacy & Security") {
                 Panel {
-                    SwitchRow(Icons.Outlined.Fingerprint, "App lock", "Phone er fingerprint / PIN lagbe", AppPrefs.appLock) { on ->
+                    SwitchRow(Icons.Outlined.Fingerprint, "App lock", "Requires your phone's fingerprint or PIN", AppPrefs.appLock) { on ->
                         val secure = context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
-                        if (on && !secure) Nav.snack("Age phone e screen lock set koro")
+                        if (on && !secure) Nav.snack("Set a screen lock on your phone first")
                         else AppPrefs.appLock = on
                     }
                     SettingRow(
@@ -156,7 +156,7 @@ fun PrivacyScreen() {
         }
     }
     if (confirm) Confirm(
-        "Sob data delete?", "Chat, agent, photo ar sob login muche jabe. App bondho hoye jabe. Ferot ana jabe na.", "Delete",
+        "Delete all data?", "Chats, agents, photos and all logins will be erased and the app will close. This cannot be undone.", "Delete",
         { confirm = false },
     ) { context.getSystemService(ActivityManager::class.java)?.clearApplicationUserData() }
 }
@@ -205,7 +205,7 @@ fun StorageScreen() = Page("Storage", "On this device") {
             val ok = runCatching {
                 context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(Persistence.export().toByteArray()) }
             }.isSuccess
-            Nav.snack(if (ok) "Backup saved" else "Backup save hoy nai")
+            Nav.snack(if (ok) "Backup saved" else "Backup not saved")
         }
     }
     val open = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -213,7 +213,7 @@ fun StorageScreen() = Page("Storage", "On this device") {
             pending = runCatching {
                 context.contentResolver.openInputStream(uri)!!.use { it.readBytes().decodeToString() }
             }.getOrNull()
-            if (pending == null) Nav.snack("File pora gelo na")
+            if (pending == null) Nav.snack("Could not read the file")
         }
     }
     Panel {
@@ -234,7 +234,7 @@ fun StorageScreen() = Page("Storage", "On this device") {
     Note("Backup file encrypted NA. Login ar photo backup e thake na.", Icons.Outlined.Info)
     pending?.let { text ->
         Confirm(
-            "Backup restore?", "Ekhonkar chat ar agent backup diye replace hobe, sob session e abar login lagbe.", "Replace",
+            "Backup restore?", "Current chats and agents will be replaced by the backup, and every session will need to log in again.", "Replace",
             { pending = null },
         ) {
             Nav.snack(if (Persistence.import(text)) "Restore hoyeche" else "Eta valid Musenger backup na")

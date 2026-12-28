@@ -73,6 +73,7 @@ class MainActivity : ComponentActivity() {
         com.musenger.app.data.Persistence.init(this)
         com.musenger.app.data.ReplyEngine.init(this)
         enableEdgeToEdge()
+        preferHighRefresh()
         setContent {
             MusengerTheme {
                 val light = isLight
@@ -98,6 +99,17 @@ class MainActivity : ComponentActivity() {
             }
         }
         com.musenger.app.data.ReplyEngine.attach(findViewById(android.R.id.content))
+    }
+
+    /** Asks for the panel's fastest mode at the current resolution. The system may refuse. */
+    private fun preferHighRefresh() {
+        @Suppress("DEPRECATION")
+        val display = windowManager.defaultDisplay ?: return
+        val now = display.mode
+        val best = display.supportedModes
+            .filter { it.physicalWidth == now.physicalWidth && it.physicalHeight == now.physicalHeight }
+            .maxByOrNull { it.refreshRate } ?: return
+        window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
     }
 
     override fun onDestroy() {

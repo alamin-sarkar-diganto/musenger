@@ -30,7 +30,11 @@ import org.json.JSONObject
 object ReplyEngine {
     private const val TAG = "MusengerPipe"
     private const val REPLY_TIMEOUT_MS = 180_000L
-    private const val POLL_MS = 500L
+    private const val POLL_MS = 300L
+    /** Quiet time before a reply counts as finished. Shorter only after a stop button was seen and left. */
+    private const val QUIET_AFTER_STOP_MS = 700L
+    private const val QUIET_MS = 1_500L
+    private const val QUIET_STUCK_STOP_MS = 25_000L
 
     private class Job(
         val execId: Int, val agentId: String, val conversationId: String,
@@ -40,17 +44,12 @@ object ReplyEngine {
         var reloaded = false
         var submitted = false
         var groupTries = 0
-        var renameTries = 0
         var groupReady = false
         var verifiedGroup = false
         var sidebarTries = 0
-        var createTries = 0
-        var beforeUrl = ""
-        var beforeTitle = ""
-        var beforeChars = 0
         var listScrollTries = 0
-        var candidateIdx = 0
-        var candidateUrl = ""
+        var sawStop = false
+        var changedAt = 0L
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -86,15 +85,15 @@ object ReplyEngine {
     fun setManualGroupUrl(agentId: String, raw: String): String {
         val text = raw.trim()
         val match = Regex("https?://muse\\.ai/[^\\s\"']+").find(text)?.value
-            ?: return "URL thik nai: muse.ai chat er full URL paste koro"
+            ?: return "Invalid URL: paste the full muse.ai chat URL"
         val url = cleanUrl(match)
-        if (!isConcreteChat(url)) return "URL thik nai: eta ekta chat er URL na (home/new page)"
-        if (sameUrl(url, knownMainUrl(agentId))) return "Eta main chat er URL, group chat er URL dao"
+        if (!isConcreteChat(url)) return "Invalid URL: this is not a chat URL (home or new page)"
+        if (sameUrl(url, knownMainUrl(agentId))) return "That is the main chat. Paste the group chat URL"
         groupPrefs()?.edit()?.putString(groupKey(agentId) + "_manual", url)?.apply()
         saveGroupUrl(agentId, url); markGroupNamed(agentId)
-        setGroupStatus(agentId, "group connected: manual URL save hoise")
+        setGroupStatus(agentId, "group connected: manual URL saved")
         webViews[agentId]?.let { wv -> wv.onResume(); wv.loadUrl(url) }
-        return "Group chat URL save hoise"
+        return "Group chat URL saved"
     }
     fun hasGroupUrl(agentId: String): Boolean = manualGroupUrl(agentId) != null || savedGroupUrl(agentId) != null
     /**
@@ -112,18 +111,18 @@ object ReplyEngine {
     }
     fun captureGroupUrl(agentId: String, raw: String?, title: String, confirmed: Boolean = false): Capture {
         val url = cleanUrl(raw.orEmpty())
-        if (!isConcreteChat(url)) return Capture.Rejected("Eta side chat na. 'group' chat khulo (URL e /thread/ thakbe)")
+        if (!isConcreteChat(url)) return Capture.Rejected("Not a side chat. Open the 'group' chat (its URL contains /thread/)")
         val named = title.trim().equals("group", true)
         if (!named) {
-            if (sameUrl(url, knownMainUrl(agentId))) return Capture.Rejected("Eta main chat. 'group' side chat kholo")
+            if (sameUrl(url, knownMainUrl(agentId))) return Capture.Rejected("This is the main chat. Open the 'group' side chat")
             if (!confirmed) return Capture.NeedsConfirm(title)
         } else if (sameUrl(url, knownMainUrl(agentId))) {
             groupPrefs()?.edit()?.remove(groupKey(agentId) + "_main")?.apply()
         }
         groupPrefs()?.edit()?.putString(groupKey(agentId) + "_manual", url)?.apply()
         saveGroupUrl(agentId, url); markGroupNamed(agentId)
-        setGroupStatus(agentId, if (named) "group connected: title verified" else "group connected: user confirm korse")
-        return Capture.Saved("Group chat connect hoise")
+        setGroupStatus(agentId, if (named) "group connected: title verified" else "group connected: confirmed by you")
+        return Capture.Saved("Group chat connected")
     }
     fun pageTitle(wv: WebView, cb: (String) -> Unit) = eval(wv, titleJs, cb)
     fun diagnostics(wv: WebView, cb: (String) -> Unit) = eval(wv, diagJs, cb)
@@ -132,12 +131,12 @@ object ReplyEngine {
         val key = groupKey(agentId)
         groupPrefs()?.edit()?.remove(key + "_manual")?.remove(key)?.remove(key + "_named")?.remove(key + "_main")?.apply()
         webViews[agentId]?.loadUrl(SessionProfile.HOME)
-        setGroupStatus(agentId, "group: selection clear, abar select koro")
+        setGroupStatus(agentId, "group: selection cleared, select again")
     }
     private fun saveGroupUrl(agentId: String, url: String?) {
         if (url.isNullOrBlank() || !isConcreteChat(url)) return
         if (sameUrl(url, knownMainUrl(agentId))) {
-            setGroupStatus(agentId, "group: main chat URL save block kora hoise")
+            setGroupStatus(agentId, "group: blocked saving the main chat URL")
             return
         }
         groupPrefs()?.edit()?.putString(groupKey(agentId), cleanUrl(url))?.apply()
@@ -148,7 +147,7 @@ object ReplyEngine {
     }
     /** Last group-formation result, shown in Agents and logged as stage reason. */
     fun groupStatus(agentId: String): String =
-        groupPrefs()?.getString(groupKey(agentId) + "_status", null) ?: "group chat: ekhono check hoy nai"
+        groupPrefs()?.getString(groupKey(agentId) + "_status", null) ?: "group chat: not checked yet"
     private fun setGroupStatus(agentId: String, status: String) {
         groupPrefs()?.edit()?.putString(groupKey(agentId) + "_status", status)?.apply()
         Log.d(TAG, "$agentId group-status: $status")
@@ -161,7 +160,7 @@ object ReplyEngine {
         // A saved "group" URL that is actually the main chat is poisoned: drop it.
         if (sameUrl(savedGroupUrl(agentId), url)) {
             groupPrefs()?.edit()?.remove(groupKey(agentId))?.remove(groupKey(agentId) + "_named")?.apply()
-            setGroupStatus(agentId, "group: purano saved URL main chat chilo, clear kora hoise")
+            setGroupStatus(agentId, "group: old saved URL was the main chat, cleared")
         }
     }
     /**
@@ -176,7 +175,7 @@ object ReplyEngine {
         val e = prefs.edit().putBoolean(key + "_v29", true)
         if (savedGroupUrl(agentId) != null && !groupRenamed(agentId)) {
             e.remove(key)
-            setGroupStatus(agentId, "group: v0.2.8 er unnamed saved URL clear (main chat hote pare)")
+            setGroupStatus(agentId, "group: cleared an unverified old URL")
         }
         e.apply()
     }
@@ -186,32 +185,6 @@ object ReplyEngine {
         prefs.all.keys.filter { it.startsWith("group_${agentId}_") && !it.endsWith("_manual") }
             .forEach { e.remove(it) }
         e.apply()
-    }
-    /**
-     * URL pattern learned from a WORKING group chat (e.g. Mikasa's saved URL):
-     * its path prefix tells us where side chats live on muse.ai, so other
-     * accounts can try direct new-chat URLs instead of relying on a DOM click
-     * that SPA pages often swallow (new-chat-no-change).
-     */
-    private fun learnedChatPrefixes(): List<String> {
-        val prefs = groupPrefs() ?: return emptyList()
-        val prefixes = linkedSetOf<String>()
-        prefs.all.entries.forEach { (k, v) ->
-            val url = v as? String ?: return@forEach
-            if (!k.startsWith("group_") || k.endsWith("_status")) return@forEach
-            if (!isConcreteChat(url)) return@forEach
-            val path = cleanUrl(url).removePrefix("https://muse.ai").removePrefix("http://muse.ai")
-            val prefix = path.substringBeforeLast('/', "")
-            if (prefix.isNotEmpty()) prefixes.add(prefix)
-        }
-        return prefixes.toList()
-    }
-    private fun newChatCandidates(agentId: String): List<String> {
-        val out = linkedSetOf<String>()
-        learnedChatPrefixes().forEach { out.add("https://muse.ai$it/new") }
-        listOf("/thread/new", "/chat/new", "/chats/new", "/side-chat/new", "/side-chats/new", "/new")
-            .forEach { out.add("https://muse.ai$it") }
-        return out.filter { !sameUrl(it, knownMainUrl(agentId)) && !sameUrl(it, savedGroupUrl(agentId)) }
     }
     private fun cleanUrl(url: String) = url.substringBefore('#').substringBefore('?').trimEnd('/')
     /** Side chats live at /thread/<id>. Home, main, settings and /thread/new are never accepted. */
@@ -241,9 +214,9 @@ object ReplyEngine {
         Store.executions.indices.forEach { i ->
             val e = Store.executions[i]
             if (e.state.startsWith("SENDING")) {
-                Store.executions[i] = e.copy(state = "UNKNOWN:app bondho hoyechilo, muse.ai te check koro")
+                Store.executions[i] = e.copy(state = "UNKNOWN:app was closed, check muse.ai")
             } else if (e.state == "SENT_WAITING_REPLY") {
-                Store.executions[i] = e.copy(state = "UNKNOWN:pathano hoyeche, reply pora hoy nai")
+                Store.executions[i] = e.copy(state = "UNKNOWN:sent, reply was not read")
             }
         }
         Persistence.save()
@@ -297,7 +270,7 @@ object ReplyEngine {
     /** Stops any work and destroys the agent's hidden WebView. */
     fun release(agentId: String) {
         jobs.remove(agentId)?.let { job ->
-            setState(job.execId, if (job.submitted) "UNKNOWN:session bondho holo, muse.ai te check koro" else "FAILED:session bondho holo")
+            setState(job.execId, if (job.submitted) "UNKNOWN:session closed, check muse.ai" else "FAILED:session closed")
         }
         webViews.remove(agentId)?.let { wv ->
             (wv.parent as? ViewGroup)?.removeView(wv)
@@ -362,33 +335,25 @@ object ReplyEngine {
             val manual = manualGroupUrl(agentId)
             val freshNav = beforeUrl.isNotEmpty() && !sameUrl(url, beforeUrl)
             when {
-                o == null -> done("group fail: page probe pai nai")
-                o.optBoolean("login") -> done("group fail: login page, session nai")
+                o == null -> done("group failed: page did not respond")
+                o.optBoolean("login") -> done("group failed: login page, no session")
                 title.equals("group", true) && isConcreteChat(url) -> {
                     saveGroupUrl(agentId, url); markGroupNamed(agentId)
-                    done("group connected: 'group' chat khula ache")
+                    done("group connected: 'group' chat is open")
                 }
                 saved != null && sameUrl(url, saved) && !sameUrl(url, knownMainUrl(agentId)) ->
-                    done(if (manual != null) "group connected: manual group chat khula ache" else "group connected: saved group chat khula ache")
+                    done(if (manual != null) "group connected: manual group chat is open" else "group connected: saved group chat is open")
                 manual != null && tries < 6 -> {
                     if (!sameUrl(wv.url, manual)) wv.loadUrl(manual)
                     main.postDelayed({ ensureGroupIdle(agentId, tries + 1) }, 900)
                 }
                 manual != null ->
-                    done("group fail: manual group URL khule nai, Agents theke URL check koro")
-                freshNav && isConcreteChat(url) && !viaGroupLink -> {
-                    // New-chat click provably left the old page: dedicated chat.
-                    saveGroupUrl(agentId, url)
-                    renameGroupIdle(agentId, 0)
-                }
-                freshNav && !viaGroupLink && o.optBoolean("composer") && chars < beforeChars / 2 + 400 -> {
-                    renameGroupIdle(agentId, 0)
-                }
+                    done("group failed: manual group URL did not open, check it in Agents")
                 beforeUrl.isNotEmpty() && tries >= 3 -> {
                     if (isConcreteChat(url) && !title.equals("group", true)) recordMainUrl(agentId, url)
                     done(
-                        if (viaGroupLink) "group fail: group link click e 'group' chat khule nai, pathano hoy nai"
-                        else "group fail: new chat click e page bodlay nai (main chat ei chilo), pathano hoy nai"
+                        if (viaGroupLink) "group failed: 'group' link did not open, nothing sent"
+                        else "group failed: page did not change, nothing sent"
                     )
                 }
                 beforeUrl.isNotEmpty() ->
@@ -402,51 +367,20 @@ object ReplyEngine {
                 }
                 tries >= 12 -> {
                     if (isConcreteChat(url) && !title.equals("group", true)) recordMainUrl(agentId, url)
-                    done("group fail: chat list e 'group' pai nai — Agents > profile > Group chat select koro")
+                    done("group failed: no 'group' in chat list. Agents > profile > Select group chat")
                 }
                 tries < 2 -> eval(wv, openSidebarJs) { r ->
-                    setGroupStatus(agentId, "group: chat list khultese ($r)")
+                    setGroupStatus(agentId, "group: opening chat list ($r)")
                     main.postDelayed({ ensureGroupIdle(agentId, tries + 1) }, 900)
                 }
                 else -> eval(wv, scrollChatListJs) {
-                    setGroupStatus(agentId, "group: chat list e 'group' khujtese")
+                    setGroupStatus(agentId, "group: searching chat list")
                     main.postDelayed({ ensureGroupIdle(agentId, tries + 1) }, 700)
                 }
             }
         }
     }
 
-    private fun renameGroupIdle(agentId: String, tries: Int) {
-        if (agentId in jobs) { ensuringGroup.remove(agentId); return }
-        val wv = webViews[agentId] ?: run { ensuringGroup.remove(agentId); return }
-        eval(wv, renameJs) { res ->
-            if (res == "done") {
-                // Verify the rename actually landed before claiming "group".
-                main.postDelayed({
-                    eval(wv, probeJs) { probe ->
-                        val o = runCatching { JSONObject(probe) }.getOrNull()
-                        val url = o?.optString("url").orEmpty()
-                        if (o?.optString("title").equals("group", true)) {
-                            saveGroupUrl(agentId, url); markGroupNamed(agentId)
-                            setGroupStatus(agentId, "group connected: notun chat rename hoye 'group'")
-                        } else {
-                            saveGroupUrl(agentId, url)
-                            setGroupStatus(agentId, "group: dedicated chat ready, rename verify hoy nai")
-                        }
-                        ensuringGroup.remove(agentId)
-                        if (agentId !in jobs) wv.onPause()
-                    }
-                }, 700)
-            } else if (tries < 4) {
-                main.postDelayed({ renameGroupIdle(agentId, tries + 1) }, 550)
-            } else {
-                saveGroupUrl(agentId, wv.url)
-                setGroupStatus(agentId, "group: dedicated chat ready, rename UI pai nai")
-                ensuringGroup.remove(agentId)
-                if (agentId !in jobs) wv.onPause()
-            }
-        }
-    }
 
     private fun keepAlive() {
         if (host != null) {
@@ -478,7 +412,7 @@ object ReplyEngine {
         if (agentId in jobs || !Store.connected(agentId)) return
         val exec = Store.executions.firstOrNull { it.agentId == agentId && it.state == "QUEUED" } ?: return
         val msg = Store.message(exec.messageId) ?: run {
-            setState(exec.id, "FAILED:message nai")
+            setState(exec.id, "FAILED:message missing")
             main.post { process(agentId) }
             return
         }
@@ -513,12 +447,10 @@ object ReplyEngine {
             job.groupReady = false
             job.verifiedGroup = false
             job.groupTries = 0
-            job.createTries = 0
-            job.beforeUrl = ""
 
             job.web.loadUrl(manualGroupUrl(job.agentId) ?: savedGroupUrl(job.agentId) ?: SessionProfile.HOME)
             later(job, 600) { ensureGroup(job) }
-        } else finish(job, "FAILED:$reason (tap kore retry)")
+        } else finish(job, "FAILED:$reason (tap to retry)")
     }
 
     private fun stage(job: Job, name: String) {
@@ -533,6 +465,15 @@ object ReplyEngine {
         if (i >= 0) {
             Store.executions[i] = Store.executions[i].copy(state = state)
             if (persist) Persistence.save()
+        }
+    }
+
+    /** The page accepted the message: this is the only thing the UI calls "delivered". */
+    private fun markDelivered(execId: Int) {
+        val i = Store.executions.indexOfFirst { it.id == execId }
+        if (i >= 0) {
+            Store.executions[i] = Store.executions[i].copy(state = "SENT_WAITING_REPLY", delivered = true)
+            Persistence.save()
         }
     }
 
@@ -561,7 +502,6 @@ object ReplyEngine {
             val o = runCatching { JSONObject(res) }.getOrNull()
             val url = o?.optString("url").orEmpty().ifEmpty { job.web.url.orEmpty() }
             val title = o?.optString("title").orEmpty()
-            val chars = o?.optInt("chars") ?: 0
             val manual = manualGroupUrl(job.agentId)
             val saved = manual ?: savedGroupUrl(job.agentId)
             val composer = o?.optBoolean("composer") ?: false
@@ -573,214 +513,64 @@ object ReplyEngine {
                 if (composer) inject(job) else waitForComposer(job, 0)
             }
             when {
-                o == null -> failOrReload(job, "group fail: page probe pai nai")
+                o == null -> failOrReload(job, "group failed: page did not respond")
                 o.optBoolean("login") && job.groupTries >= 8 ->
-                    finish(job, "FAILED:login expired, abar login koro")
+                    finish(job, "FAILED:login expired, log in again")
                 title.equals("group", true) && isConcreteChat(url) -> {
                     saveGroupUrl(job.agentId, url); markGroupNamed(job.agentId)
-                    ready("'group' chat e ache")
+                    ready("in 'group' chat")
                 }
                 saved != null && sameUrl(url, saved) && !sameUrl(url, knownMainUrl(job.agentId)) ->
-                    ready(if (manual != null) "manual group chat e ache" else "saved group chat e ache")
+                    ready(if (manual != null) "in manual group chat" else "in saved group chat")
                 saved != null && sameUrl(url, knownMainUrl(job.agentId)) -> {
                     recordMainUrl(job.agentId, url)
-                    stage(job, "group: saved URL main chilo, clear")
+                    stage(job, "group: cleared main chat URL")
                     ensureGroup(job)
                 }
-                job.beforeUrl.isNotEmpty() && !sameUrl(url, job.beforeUrl) &&
-                    isConcreteChat(url) && job.createTries > 0 -> {
-                    // New-chat click provably left the old (main) page.
-                    saveGroupUrl(job.agentId, url)
-                    job.verifiedGroup = true
-                    renameGroup(job)
-                }
-                job.beforeUrl.isNotEmpty() && !sameUrl(url, job.beforeUrl) &&
-                    composer && chars < job.beforeChars / 2 + 400 && job.createTries > 0 -> {
-                    job.verifiedGroup = true
-                    renameGroup(job)
-                }
-                job.beforeUrl.isNotEmpty() && job.createTries > 0 && composer &&
-                    o.optBoolean("composerEmpty") &&
-                    (title.matches(Regex("(?i)new chat|untitled.*|group")) ||
-                        (job.beforeChars > 1500 && chars < job.beforeChars / 3)) -> {
-                    // SPA new chat: same URL, fresh empty composer, history gone.
-                    job.verifiedGroup = true
-                    renameGroup(job)
-                }
                 saved != null && job.groupTries < 10 -> {
-                    stage(job, "group chat khultese")
+                    stage(job, "opening group chat")
                     if (!sameUrl(job.web.url, saved)) job.web.loadUrl(saved)
                     job.groupTries++
                     later(job, 700) { ensureGroup(job) }
                 }
                 saved != null && manual != null ->
-                    finish(job, "FAILED:group fail [manual-url-khule-nai] Agents theke group URL check koro (tap kore retry)")
+                    finish(job, "FAILED:group fail [manual-url-khule-nai] check the group URL in Agents (tap to retry)")
                 saved != null -> {
                     forgetGroup(job.agentId)
                     migratePoisonedGroup(job.agentId)
                     job.groupTries = 0
-                    stage(job, "group: saved chat nai, notun banaitese")
+                    stage(job, "group: saved chat missing, searching")
                     ensureGroup(job)
                 }
                 o.optString("groupHref").isNotEmpty() && job.groupTries < 6 -> {
                     // Chat-list inspection found the "group" chat link: navigate
                     // straight to its href instead of clicking (clicks get swallowed).
-                    stage(job, "group chat khultese (link)")
+                    stage(job, "opening group chat (link)")
                     job.groupTries++
-                    job.beforeUrl = url; job.beforeTitle = title; job.beforeChars = chars
                     job.web.loadUrl(o.optString("groupHref"))
                     later(job, 1100) { ensureGroup(job) }
                 }
                 o.optBoolean("groupLink") && job.groupTries < 6 -> {
                     stage(job, "group link click")
                     job.groupTries++
-                    job.beforeUrl = url; job.beforeTitle = title; job.beforeChars = chars
                     eval(job.web, clickGroupJs) { later(job, 900) { ensureGroup(job) } }
                 }
                 // User formation: the "group" chat already exists in every
                 // account. Open THAT from the chat list; never create a new
                 // chat, never send to main chat.
                 job.sidebarTries < 2 -> {
-                    stage(job, "group: chat list khultese")
+                    stage(job, "group: opening chat list")
                     job.sidebarTries++
                     job.groupTries++
                     eval(job.web, openSidebarJs) { later(job, 900) { ensureGroup(job) } }
                 }
                 job.listScrollTries < 8 -> {
-                    stage(job, "group: chat list e khujtese")
+                    stage(job, "group: searching chat list")
                     job.listScrollTries++
                     job.groupTries++
                     eval(job.web, scrollChatListJs) { later(job, 700) { ensureGroup(job) } }
                 }
-                else -> finish(job, "FAILED:group fail [group-chat-list-e-pai-nai] Agents > profile > Group chat select koro, main chat e pathai nai (tap kore retry)")
-            }
-        }
-    }
-
-    /** After a new-chat click the page MUST have changed; otherwise it was main chat. */
-    private fun verifyCreate(job: Job, tries: Int) {
-        eval(job.web, probeJs) { res ->
-            if (!alive(job)) return@eval
-            val o = runCatching { JSONObject(res) }.getOrNull()
-            val url = o?.optString("url").orEmpty()
-            val title = o?.optString("title").orEmpty()
-            val chars = o?.optInt("chars") ?: 0
-            when {
-                title.equals("group", true) && isConcreteChat(url) -> {
-                    saveGroupUrl(job.agentId, url); markGroupNamed(job.agentId)
-                    job.groupReady = true; job.verifiedGroup = true
-                    setGroupStatus(job.agentId, "group connected: 'group' chat")
-                    waitForComposer(job, 0)
-                }
-                !sameUrl(url, job.beforeUrl) && isConcreteChat(url) -> {
-                    saveGroupUrl(job.agentId, url)
-                    job.verifiedGroup = true
-                    renameGroup(job)
-                }
-                !sameUrl(url, job.beforeUrl) && (o?.optBoolean("composer") == true) &&
-                    chars < job.beforeChars / 2 + 400 -> {
-                    job.verifiedGroup = true
-                    renameGroup(job)
-                }
-                (o?.optBoolean("composer") == true) && (o.optBoolean("composerEmpty")) &&
-                    (title.matches(Regex("(?i)new chat|untitled.*")) ||
-                        (job.beforeChars > 1500 && chars < job.beforeChars / 3) ||
-                        (job.beforeTitle.isNotEmpty() && !title.equals(job.beforeTitle, true) && chars < job.beforeChars / 2)) -> {
-                    // SPA: new chat kept the same URL but history/composer cleared.
-                    job.verifiedGroup = true
-                    setGroupStatus(job.agentId, "group: fresh chat proof (empty composer, history nai)")
-                    renameGroup(job)
-                }
-                tries < 5 -> later(job, 800) { verifyCreate(job, tries + 1) }
-                else -> {
-                    if (isConcreteChat(url) && !title.equals("group", true)) recordMainUrl(job.agentId, url)
-                    setGroupStatus(job.agentId, "group fail: new chat click e page bodlay nai")
-                    if (job.createTries < 2 && job.sidebarTries < 3) {
-                        stage(job, "group: sidebar khule abar try")
-                        job.sidebarTries++
-                        eval(job.web, openSidebarJs) { later(job, 800) { ensureGroup(job) } }
-                    } else tryCandidateUrl(job)
-                }
-            }
-        }
-    }
-
-    /**
-     * DOM new-chat click changed nothing (SPA swallow). Alternative: load a
-     * direct new-chat URL — first the pattern learned from a working account's
-     * group URL (Mikasa), then common muse.ai patterns. A candidate only
-     * counts with fresh-chat proof (empty composer, low history, not main).
-     */
-    private fun tryCandidateUrl(job: Job) {
-        // No new chat creation: the existing "group" chat is opened from the
-        // chat list only. Not found there = honest failure, never main chat.
-        finish(job, "FAILED:group fail [group-chat-list-e-pai-nai] Agents > profile > Group chat select koro, main chat e pathai nai (tap kore retry)")
-    }
-
-    private fun verifyCandidate(job: Job, tries: Int) {
-        eval(job.web, probeJs) { res ->
-            if (!alive(job)) return@eval
-            val o = runCatching { JSONObject(res) }.getOrNull()
-            val url = o?.optString("url").orEmpty()
-            val title = o?.optString("title").orEmpty()
-            val chars = o?.optInt("chars") ?: 0
-            val fresh = o?.optBoolean("composer") == true && o.optBoolean("composerEmpty") &&
-                chars < 2500 && !sameUrl(url, knownMainUrl(job.agentId)) &&
-                (title.matches(Regex("(?i)new chat|untitled.*|group|")) || isConcreteChat(url))
-            when {
-                title.equals("group", true) && isConcreteChat(url) -> {
-                    saveGroupUrl(job.agentId, url); markGroupNamed(job.agentId)
-                    job.groupReady = true; job.verifiedGroup = true
-                    setGroupStatus(job.agentId, "group connected: direct URL e 'group' chat")
-                    waitForComposer(job, 0)
-                }
-                fresh && !sameUrl(url, job.beforeUrl) -> {
-                    // Direct URL opened a provably fresh dedicated chat.
-                    if (isConcreteChat(url)) saveGroupUrl(job.agentId, url)
-                    job.verifiedGroup = true
-                    setGroupStatus(job.agentId, "group: direct URL e fresh chat (${job.candidateUrl})")
-                    renameGroup(job)
-                }
-                tries < 3 -> later(job, 900) { verifyCandidate(job, tries + 1) }
-                else -> tryCandidateUrl(job)
-            }
-        }
-    }
-
-    private fun renameGroup(job: Job) {
-        if (!alive(job)) return
-        // Only reached with verifiedGroup: a provably dedicated chat.
-        eval(job.web, renameJs) { res ->
-            if (!alive(job)) return@eval
-            when {
-                res == "done" -> later(job, 700) {
-                    eval(job.web, probeJs) { probe ->
-                        if (!alive(job)) return@eval
-                        val o = runCatching { JSONObject(probe) }.getOrNull()
-                        val url = o?.optString("url").orEmpty()
-                        if (o?.optString("title").equals("group", true)) {
-                            saveGroupUrl(job.agentId, url); markGroupNamed(job.agentId)
-                            setGroupStatus(job.agentId, "group connected: rename hoye 'group'")
-                        } else {
-                            saveGroupUrl(job.agentId, url)
-                            setGroupStatus(job.agentId, "group: dedicated chat, rename verify hoy nai")
-                            stage(job, "group ready (rename baki)")
-                        }
-                        job.groupReady = true
-                        waitForComposer(job, 0)
-                    }
-                }
-                job.renameTries < 4 -> {
-                    job.renameTries++
-                    later(job, 550) { renameGroup(job) }
-                }
-                else -> {
-                    saveGroupUrl(job.agentId, job.web.url)
-                    setGroupStatus(job.agentId, "group: dedicated chat, rename UI pai nai")
-                    job.groupReady = true
-                    stage(job, "group ready (rename baki)")
-                    waitForComposer(job, 0)
-                }
+                else -> finish(job, "FAILED:group fail [group-chat-list-e-pai-nai] Agents > profile > Select group chat. Nothing sent to main chat (tap to retry)")
             }
         }
     }
@@ -790,8 +580,8 @@ object ReplyEngine {
             if (!alive(job)) return@eval
             when {
                 res == "found" -> inject(job)
-                res == "login" && tries >= 10 -> finish(job, "FAILED:login expired, abar login koro")
-                tries >= 45 -> failOrReload(job, "chat box pai nai")
+                res == "login" && tries >= 10 -> finish(job, "FAILED:login expired, log in again")
+                tries >= 45 -> failOrReload(job, "chat box not found")
                 else -> {
                     if (tries % 5 == 0) stage(job, "waiting composer")
                     later(job, 400) { waitForComposer(job, tries + 1) }
@@ -802,14 +592,14 @@ object ReplyEngine {
 
     private fun inject(job: Job) {
         if (!job.verifiedGroup) {
-            finish(job, "FAILED:group fail [unverified] main chat e pathai nai (tap kore retry)")
+            finish(job, "FAILED:group fail [unverified] nothing sent to main chat (tap to retry)")
             return
         }
         stage(job, "writing")
         eval(job.web, fillJs(job.text)) { res ->
             if (!alive(job)) return@eval
-            if (res == "filled") later(job, 120) { submit(job, 0) }
-            else failOrReload(job, "lekha boshano gelo na")
+            if (res == "filled") later(job, 60) { submit(job, 0) }
+            else failOrReload(job, "could not type the message")
         }
     }
 
@@ -820,10 +610,10 @@ object ReplyEngine {
                 "clicked", "enter" -> {
                     job.submitted = true
                     stage(job, "submitting")
-                    later(job, 350) { confirmSent(job, 0) }
+                    later(job, 150) { confirmSent(job, 0) }
                 }
                 "wait" -> later(job, 180) { submit(job, tries + 1) }
-                else -> failOrReload(job, "send button pai nai")
+                else -> failOrReload(job, "send button not found")
             }
         }
     }
@@ -835,21 +625,21 @@ object ReplyEngine {
             when {
                 res != "yes" -> {
                     if (job.verifiedGroup) saveGroupUrl(job.agentId, job.web.url)
-                    setState(job.execId, "SENT_WAITING_REPLY")
-                    later(job, POLL_MS) { pollReply(job, SystemClock.elapsedRealtime(), "", 0) }
+                    markDelivered(job.execId)
+                    later(job, POLL_MS) { pollReply(job, SystemClock.elapsedRealtime(), "") }
                 }
-                tries >= 10 -> finish(job, "FAILED:send hoy nai (tap kore retry)")
-                else -> later(job, 500) { confirmSent(job, tries + 1) }
+                tries >= 20 -> finish(job, "FAILED:not sent (tap to retry)")
+                else -> later(job, 250) { confirmSent(job, tries + 1) }
             }
         }
     }
 
-    private fun pollReply(job: Job, since: Long, last: String, stable: Int) {
+    private fun pollReply(job: Job, since: Long, last: String) {
         eval(job.web, replyJs(job.text)) { res ->
             if (!alive(job)) return@eval
             val obj = runCatching { JSONObject(res) }.getOrNull()
             if (obj?.optBoolean("lost") == true) {
-                finish(job, "UNKNOWN:page reload holo, muse.ai te check koro")
+                finish(job, "UNKNOWN:page reloaded, check muse.ai")
                 return@eval
             }
             val rawUrl = obj?.optString("url").orEmpty()
@@ -857,15 +647,22 @@ object ReplyEngine {
             if (savedUrl != null && rawUrl.isNotEmpty() && !sameUrl(rawUrl, savedUrl) &&
                 !obj?.optString("title").equals("group", true)
             ) {
-                setGroupStatus(job.agentId, "group fail: reply poll e group chat theke sore gese")
-                finish(job, "UNKNOWN:group chat theke sore gese, muse.ai te check koro")
+                setGroupStatus(job.agentId, "group failed: page left the group chat")
+                finish(job, "UNKNOWN:page left the group chat, check muse.ai")
                 return@eval
             }
             val text = cleanReply(obj?.optString("text").orEmpty())
             val streaming = obj?.optBoolean("stop") ?: false
-            val same = if (text.isNotEmpty() && text == last) stable + 1 else 0
-            // ~2.5s unchanged; ~45s if a "stop" button never goes away.
-            val done = (same >= 3 && !streaming) || same >= 50
+            val now = SystemClock.elapsedRealtime()
+            if (streaming) job.sawStop = true
+            if (text != last) job.changedAt = now
+            val quiet = if (text.isNotEmpty() && text == last) now - job.changedAt else 0L
+            val needed = when {
+                streaming -> QUIET_STUCK_STOP_MS
+                job.sawStop -> QUIET_AFTER_STOP_MS
+                else -> QUIET_MS
+            }
+            val done = quiet >= needed
             when {
                 done -> {
                     if (job.verifiedGroup) saveGroupUrl(job.agentId, job.web.url)
@@ -879,9 +676,9 @@ object ReplyEngine {
                     finish(job, "REPLIED")
                 }
                 SystemClock.elapsedRealtime() - since >= REPLY_TIMEOUT_MS -> {
-                    finish(job, if (text.isNotEmpty()) "UNKNOWN:reply shesh hoy nai, muse.ai te check koro" else "UNKNOWN:3 min e reply ashe nai")
+                    finish(job, if (text.isNotEmpty()) "UNKNOWN:reply did not finish, check muse.ai" else "UNKNOWN:no reply in 3 minutes")
                 }
-                else -> later(job, POLL_MS) { pollReply(job, since, text, same) }
+                else -> later(job, POLL_MS) { pollReply(job, since, text) }
             }
         }
     }
@@ -921,26 +718,6 @@ object ReplyEngine {
         function groupEls(){
           return [].slice.call(document.querySelectorAll('a,button,[role="button"],[role="listitem"],li'))
             .filter(function(e){return shown(e)&&isGroupEl(e);});
-        }
-        function newChatEl(){
-          var els=[].slice.call(document.querySelectorAll('a,button,[role="button"]'));
-          var hit=els.filter(function(e){
-            if(!shown(e)||e.disabled) return false;
-            var s=label(e);
-            var href=(e.href||'').toLowerCase();
-            if(/send|search|settings|group info|attach/.test(s)) return false;
-            return /(new chat|new conversation|start new|create new|new side chat|side chat|newchat|new-chat)/.test(s)
-              || /\/(chat\/)?new(\/|$)/.test(href)
-              || norm(e.innerText||e.textContent||'')==='+' ;
-          }).sort(function(a,b){return a.getBoundingClientRect().top-b.getBoundingClientRect().top;})[0];
-          if(hit) return hit;
-          // Icon-only plus button near top/sidebar (no label at all).
-          return els.filter(function(e){
-            if(!shown(e)||e.disabled) return false;
-            var r=e.getBoundingClientRect();
-            return r.top<260&&r.width<70&&r.height<70&&!norm(e.innerText||'')
-              && !!e.querySelector('svg')&&!/menu|sidebar|search|more|options|settings/.test(label(e));
-          }).sort(function(a,b){return a.getBoundingClientRect().top-b.getBoundingClientRect().top;})[0]||null;
         }
         function realClick(e){
           try{e.scrollIntoView({block:'center'});}catch(_){}
@@ -997,15 +774,9 @@ object ReplyEngine {
             var a=e.querySelector&&e.querySelector('a[href*="muse.ai"]');
             return a||e;
           }).filter(function(e){return (e.href||'').indexOf('muse.ai')>=0;})[0];
-          var nc=newChatEl();
-          var chatLinks=[].slice.call(document.querySelectorAll('a[href]')).filter(function(a){
-            return /muse\.ai\/(thread|chat|chats|side-chat|side-chats|c)\//.test(a.href||'');
-          }).length;
           return JSON.stringify({
             url: location.href, title: title, groupLink: groupEls().length>0,
-            groupHref: gEl?gEl.href:'', chatLinks: chatLinks,
-            ncHref: nc?(nc.href||''):'', ncLabel: nc?label(nc).slice(0,60):'',
-            newChat: !!nc, chars: body.length,
+            groupHref: gEl?gEl.href:'',
             composer: !!composer(),
             composerEmpty: (function(){var c=composer();return !!c&&typed(c).length===0;})(),
             login: !composer() && /log ?in|sign ?in|continue with/i.test(body)
@@ -1050,17 +821,6 @@ object ReplyEngine {
         })()
     """.trimIndent()
 
-    private val clickNewChatJs = """
-        (function(){
-          $findJs
-          var t=newChatEl();
-          if(!t) return 'none';
-          if(t.href&&/muse\.ai/.test(t.href)&&t.href!==location.href) return 'href:'+t.href;
-          realClick(t);
-          return 'clicked';
-        })()
-    """.trimIndent()
-
     /** Mobile layout hides the chat list behind a hamburger; open it first. */
     private val openSidebarJs = """
         (function(){
@@ -1091,58 +851,6 @@ object ReplyEngine {
           if(!t) return 'none';
           realClick(t);
           return 'clicked';
-        })()
-    """.trimIndent()
-
-    /**
-     * One rename step per call; Kotlin retries while menus render.
-     * Returns done / menu / none. Never touches the message composer.
-     */
-    private val renameJs = """
-        (function(){
-          $findJs
-          var name='group';
-          if(!composer()&&/log ?in|sign ?in|continue with/i.test(document.body?document.body.textContent||'':'')) return 'none';
-          // 1) rename input already open
-          var inputs=[].slice.call(document.querySelectorAll('input[type="text"],input:not([type])')).filter(function(e){
-            var hint=((e.getAttribute('placeholder')||'')+' '+(e.getAttribute('aria-label')||'')).toLowerCase();
-            return shown(e)&&hint.indexOf('search')<0&&hint.indexOf('message')<0;
-          });
-          var input=inputs.filter(function(e){
-            var hint=((e.getAttribute('placeholder')||'')+' '+(e.getAttribute('aria-label')||'')+' '+(e.name||'')).toLowerCase();
-            return /title|name|rename|chat/.test(hint)||inputs.length===1;
-          })[0];
-          if(input){
-            input.focus();
-            var proto=HTMLInputElement.prototype;
-            Object.getOwnPropertyDescriptor(proto,'value').set.call(input,name);
-            input.dispatchEvent(new Event('input',{bubbles:true}));
-            input.dispatchEvent(new Event('change',{bubbles:true}));
-            var save=[].slice.call(document.querySelectorAll('button,[role="button"]')).filter(function(b){
-              return shown(b)&&/^(save|rename|done|ok|confirm)$/i.test(norm(b.innerText||b.getAttribute('aria-label')||''));
-            })[0];
-            if(save) save.click();
-            else ['keydown','keyup'].forEach(function(t){
-              input.dispatchEvent(new KeyboardEvent(t,{key:'Enter',code:'Enter',keyCode:13,which:13,bubbles:true,cancelable:true}));
-            });
-            return 'done';
-          }
-          // 2) rename item in an open menu
-          var item=[].slice.call(document.querySelectorAll('button,[role="menuitem"],[role="button"],li,a')).filter(function(e){
-            return shown(e)&&/(rename|edit title|change title)/.test(label(e));
-          })[0];
-          if(item){ item.click(); return 'menu'; }
-          // 3) editable title in the header
-          var h=document.querySelector('h1,[data-testid*="title"],[class*="chat-title"],[class*="conversation-title"]');
-          if(h&&shown(h)){ h.click(); return 'menu'; }
-          // 4) header overflow menu
-          var more=[].slice.call(document.querySelectorAll('button,[role="button"]')).filter(function(b){
-            var r=b.getBoundingClientRect();
-            return shown(b)&&r.top<160&&/(more|options|menu|\.\.\.|⋮|…)/.test(label(b))
-              && !/sidebar|navigation|search|send|attach/.test(label(b));
-          })[0];
-          if(more){ more.click(); return 'menu'; }
-          return 'none';
         })()
     """.trimIndent()
 
@@ -1225,9 +933,9 @@ object ReplyEngine {
           var sentNorm=norm(${JSONObject.quote(sent)});
           var title='';
           var h=document.querySelector('h1,[data-testid*="title"],[class*="chat-title"],[class*="conversation-title"]');
-          if(h) title=norm(h.innerText||h.textContent||'');
+          if(h) title=norm(h.textContent||'');
           var stop=[].slice.call(document.querySelectorAll('button,[role="button"]')).some(function(b){
-            return shown(b)&&/(^|[^a-z])stop([^a-z]|$)/i.test((b.getAttribute('aria-label')||'')+' '+(b.innerText||''));
+            return /(^|[^a-z])stop([^a-z]|$)/i.test((b.getAttribute('aria-label')||'')+' '+(b.textContent||''))&&shown(b);
           });
           var nodes=msgNodes();
           var text='';

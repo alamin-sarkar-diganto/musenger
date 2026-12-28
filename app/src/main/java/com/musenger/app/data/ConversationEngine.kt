@@ -104,9 +104,9 @@ object ConversationEngine {
      */
     fun deliveryText(senderName: String, plainText: String, mentionedRecipient: Boolean): String {
         val ask = if (mentionedRecipient) {
-            "Tumake mention korse, reply dao."
+            "Tumake mention korse, reply dao (1-3 line, max 30 words, no recap/quote/label)."
         } else {
-            "Relevant hole nijer moto short reply dao (1-3 line). " +
+            "Relevant hole nijer moto short reply dao (1-3 line, max 30 words, no recap/quote/label). " +
                 "Relevant na hole, ba already bola hoye gele, sudhu IGNORE lekho, ar kichu na."
         }
         return "[Musenger group] $senderName: $plainText\n$ask"

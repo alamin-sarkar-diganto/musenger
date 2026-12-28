@@ -29,6 +29,8 @@ data class Message(
     /** Id of the user message that started this conversation cycle. */
     val cycleId: Int = 0,
     val createdAtMs: Long = 0L,
+    /** Local emoji reaction. Never sent to agents. */
+    val reaction: String? = null,
 )
 
 data class Conversation(

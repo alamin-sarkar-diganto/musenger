@@ -51,6 +51,7 @@ object Persistence {
             require(root.getInt("version") == 2)
             root.getJSONArray("identities"); root.getJSONArray("conversations"); root.getJSONArray("messages")
             Store.agents.forEach { ReplyEngine.release(it.id) }
+            Pacer.clear()
             apply(root)
             // Logins are not part of a backup, and imported tasks must never send by themselves.
             Store.executions.clear()
@@ -118,6 +119,7 @@ object Persistence {
                                 if (o.has("replyTo") && !o.isNull("replyTo")) o.getInt("replyTo") else null,
                                 o.optString("origin", if (o.getString("senderId") == ME) "USER" else "AGENT"),
                                 o.optInt("depth", 0), o.optInt("cycleId", 0), o.optLong("createdAtMs", 0L),
+                                if (o.has("reaction")) o.getString("reaction") else null,
                             )
                         )
                     }
@@ -132,6 +134,8 @@ object Persistence {
                         Execution(
                             o.getInt("id"), o.getInt("messageId"), o.getString("agentId"),
                             o.getString("state"),
+                            // Older stores have no flag: only states that prove acceptance count.
+                            o.optBoolean("delivered", o.getString("state").let { it == "REPLIED" || it == "SENT_WAITING_REPLY" || it == "IGNORED:agent decision" }),
                         )
                     )
                 }
@@ -215,6 +219,7 @@ object Persistence {
                         m.replyTo?.let { put("replyTo", it) }
                         put("origin", m.origin); put("depth", m.depth)
                         put("cycleId", m.cycleId); put("createdAtMs", m.createdAtMs)
+                        m.reaction?.let { put("reaction", it) }
                     })
                 }
             })
@@ -223,7 +228,7 @@ object Persistence {
                 snap.executions.forEach { e ->
                     put(JSONObject().apply {
                         put("id", e.id); put("messageId", e.messageId)
-                        put("agentId", e.agentId); put("state", e.state)
+                        put("agentId", e.agentId); put("state", e.state); put("delivered", e.delivered)
                     })
                 }
             })

@@ -99,14 +99,14 @@ fun AgentProfileScreen(id: String) {
             Panel {
                 Text("Group chat URL", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Text(
-                    "Auto group formation fail hole: muse.ai te ei account e \"group\" namer side chat khule tar URL copy kore ekhane paste koro. Musenger sudhu oi chat ei pathabe, main chat e na.",
+                    "If automatic setup fails: in muse.ai, open this account's side chat named \"group\", copy its URL and paste it here. Musenger sends only to that chat, never the main chat.",
                     color = Muted, fontSize = 13.sp,
                 )
-                GradientButton("Group chat select koro", Modifier.fillMaxWidth()) {
+                GradientButton("Select group chat", Modifier.fillMaxWidth()) {
                     Nav.go(Screen.GroupPicker(id))
                 }
                 Text(
-                    "Ekbar tap kore 'group' chat ta select korlei URL save hoye jabe. URL paste o korte paro niche.",
+                    "Pick the 'group' chat once and its URL is saved. You can also paste the URL below.",
                     color = Muted, fontSize = 13.sp,
                 )
                 Field(groupUrl, { groupUrl = it }, "https://muse.ai/chat/...", icon = Icons.Outlined.Link)
@@ -119,7 +119,7 @@ fun AgentProfileScreen(id: String) {
                     SoftButton("Clear", Modifier.weight(1f)) {
                         com.musenger.app.data.ReplyEngine.clearManualGroupUrl(id)
                         groupUrl = ""; groupTick++
-                        Nav.snack("Manual group URL clear hoise")
+                        Nav.snack("Manual group URL cleared")
                     }
                 }
                 if (groupTick >= 0) Text(

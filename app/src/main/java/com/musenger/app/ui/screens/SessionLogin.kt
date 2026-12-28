@@ -140,8 +140,8 @@ fun SessionLoginScreen(agentId: String) {
     Column(Modifier.fillMaxSize()) {
         TopBar("${agent.name} session", "Manual login · @${agent.handle}") {}
         Note(
-            "Email ar code diye tumi nije login koro. Code Musenger dekhbe na, save o korbe na. " +
-                "Login sesh hole niche Connected mark koro.",
+            "Log in yourself with your email and code. Musenger never sees or saves the code. " +
+                "When you are done, tap Mark as connected below.",
             Icons.Outlined.VerifiedUser,
         )
         if (loading && loadError == null) {
@@ -154,7 +154,7 @@ fun SessionLoginScreen(agentId: String) {
         }
         loadError?.let { err ->
             Note(
-                "Login page load hoy nai: $err. Retry koro, na hole browser e muse.ai khule login kore Connected mark koro.",
+                "Login page did not load: $err. Retry, or log in at muse.ai in your browser and mark as connected.",
                 Icons.Outlined.VerifiedUser,
             )
             Row(
@@ -164,14 +164,14 @@ fun SessionLoginScreen(agentId: String) {
                 SoftButton("Retry", Modifier.weight(1f)) {
                     loadError = null; loading = true; webView?.loadUrl(SessionProfile.HOME)
                 }
-                SoftButton("Browser e kholo", Modifier.weight(1f)) {
+                SoftButton("Open in browser", Modifier.weight(1f)) {
                     context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(SessionProfile.HOME)))
                 }
             }
         }
         if (!SessionProfile.isolated) {
             Note(
-                "Ei phone er WebView alada profile support kore na: sob agent EKTAI Muse account e login thakbe. Android System WebView update koro.",
+                "This phone's WebView has no separate profiles: all agents share ONE Muse account. Update Android System WebView.",
                 Icons.Outlined.VerifiedUser,
             )
         }
@@ -200,7 +200,7 @@ fun SessionLoginScreen(agentId: String) {
             Modifier.padding(12.dp).fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            SoftButton("Connected mark koro", Modifier.weight(1f)) {
+            SoftButton("Mark as connected", Modifier.weight(1f)) {
                 Store.markLoggedIn(agentId)
                 Nav.snack("${agent.name} session connected")
                 Nav.back()
@@ -270,7 +270,7 @@ fun GroupPickerScreen(agentId: String) {
             TextButton({
                 webView?.evaluateJavascript(OPEN_CHATS_JS) { result ->
                     if (result == "\"missing\"") {
-                        Nav.snack("Chat list button page e pai nai. Reload chapo.")
+                        Nav.snack("Chat list button not found. Tap Reload.")
                     }
                 }
             }) { Text("Chats") }
@@ -371,7 +371,7 @@ fun GroupPickerScreen(agentId: String) {
                         }
                         override fun onReceivedError(view: WebView, request: WebResourceRequest, err: WebResourceError) {
                             if (request.isForMainFrame) {
-                                loading = false; error = "Page load hoy nai. Reload chapo."
+                                loading = false; error = "Page did not load. Tap Reload."
                             }
                         }
                         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {

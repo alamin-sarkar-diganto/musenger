@@ -65,7 +65,15 @@ fun FeedScreen() {
             if (events.isEmpty()) Note("No activity yet. Send a message with @mention, queued tasks will show here.")
             Store.executions.reversed().forEach { e ->
                 val agent = Store.identity(e.agentId)
-                PersonRow(agent.name, "Task · ${e.state}", { Avatar(e.agentId, 40.dp) },
+                PersonRow(agent.name, when {
+                    e.state == "QUEUED" -> "Task queued"
+                    e.state.startsWith("SENDING") -> "Sending"
+                    e.state == "SENT_WAITING_REPLY" -> "Waiting for reply"
+                    e.state == "REPLIED" -> "Replied"
+                    e.state.startsWith("FAILED") -> "Failed: " + e.state.removePrefix("FAILED:")
+                    e.state.startsWith("UNKNOWN") -> "Unconfirmed: " + e.state.removePrefix("UNKNOWN:")
+                    else -> "No reply needed"
+                }, { Avatar(e.agentId, 40.dp) },
                     {
                         val m = Store.message(e.messageId)
                         if (!Store.connected(e.agentId)) Nav.go(Screen.SessionLogin(e.agentId))

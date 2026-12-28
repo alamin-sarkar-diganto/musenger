@@ -24,7 +24,7 @@ fun rememberPhotoPicker(onSaved: (String) -> Unit): () -> Unit {
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             val path = Photos.save(context, uri)
-            if (path != null) onSaved(path) else Nav.snack("Photo ta pora gelo na")
+            if (path != null) onSaved(path) else Nav.snack("Could not read that photo")
         }
     }
     return { launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }

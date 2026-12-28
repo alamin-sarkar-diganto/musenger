@@ -13,7 +13,11 @@ const val TEAM = "team_core"
 const val DEMO_THREAD = "demo_thread"
 
 /** One routed task for one agent. State stays QUEUED until the user confirms send in the agent session. */
-data class Execution(val id: Int, val messageId: Int, val agentId: String, val state: String)
+data class Execution(val id: Int, val messageId: Int, val agentId: String, val state: String, val delivered: Boolean = false)
+
+/** What the ticks under an own message may claim. Nothing here is inferred presence. */
+enum class SendStatus { NONE, PENDING, PARTIAL, DELIVERED, FAILED, UNCONFIRMED }
+data class SendMark(val status: SendStatus, val seenBy: List<String>)
 
 /** Local identity registry + messaging store. Persisted locally; nothing is sent without user confirmation. */
 object Store {
@@ -239,34 +243,53 @@ object Store {
             cycleId = parent?.cycleId?.takeIf { it != 0 } ?: replyToMsgId,
             createdAtMs = System.currentTimeMillis())
         messages.add(m)
-        touch(conversationId, body, agentId, m.time, 1)
-        conversation(conversationId)?.let { c ->
-            val mine = body.contains("@" + identity(ME).handle, true) || body.contains("@" + EVERYONE, true)
-            Notify.reply(c, identity(agentId).name, body, mine)
-        }
+        // Display is paced; routing to the other agents is immediate.
+        Pacer.hold(m)
         Persistence.save()
-        // Autonomous engine: an agent message is a conversation event for the
-        // other group members, not just a published bubble.
         route(m)
     }
 
-    fun deliveryLabel(messageId: Int, known: List<Execution>? = null): String? {
-        val execs = known ?: executions.filter { it.messageId == messageId }
-        if (execs.isEmpty()) return null
-        return execs.joinToString(" · ") { e ->
-            val name = identity(e.agentId).name
-            val state = when {
-                e.state == "QUEUED" -> if (connected(e.agentId)) "queued" else "queued (login lagbe)"
-                e.state.startsWith("SENDING") -> e.state.removePrefix("SENDING:").ifEmpty { "sending…" }
-                e.state == "SENT_WAITING_REPLY" -> "sent, reply ashtese…"
-                e.state == "REPLIED" -> "replied ✓"
-                e.state.startsWith("FAILED") -> "failed: " + e.state.removePrefix("FAILED:")
-                e.state.startsWith("UNKNOWN") -> "unknown: " + e.state.removePrefix("UNKNOWN:")
-                e.state.startsWith("IGNORED") -> "ignore korse"
-                else -> e.state.lowercase()
-            }
-            "$name: $state"
+    /** A paced reply becomes visible: list order follows what the user actually saw. */
+    fun reveal(messageId: Int) {
+        val i = messages.indexOfFirst { it.id == messageId }
+        if (i < 0) return
+        val m = messages[i]
+        if (i != messages.lastIndex) { messages.removeAt(i); messages.add(m) }
+        val c = conversation(m.conversationId) ?: return
+        touch(c.id, m.text, m.senderId, m.time, 1)
+        val body = plain(m.text)
+        val mine = body.contains("@" + identity(ME).handle, true) || body.contains("@" + EVERYONE, true)
+        Notify.reply(c, identity(m.senderId).name, body, mine)
+        Persistence.save()
+    }
+
+    fun setReaction(messageId: Int, emoji: String?) {
+        val i = messages.indexOfFirst { it.id == messageId }
+        if (i >= 0) { messages[i] = messages[i].copy(reaction = emoji); Persistence.save() }
+    }
+
+    fun mark(messageId: Int, known: List<Execution>? = null): SendMark {
+        // Loop-limit / cooldown rows were never sent, so they don't count either way.
+        val execs = (known ?: executions.filter { it.messageId == messageId })
+            .filter { it.state != "IGNORED:loop-limit" && it.state != "IGNORED:cooldown" }
+        val seen = execs.filter { it.delivered }.map { it.agentId }
+        val status = when {
+            execs.isEmpty() -> SendStatus.NONE
+            execs.any { it.state.startsWith("FAILED") } -> SendStatus.FAILED
+            execs.any { it.state.startsWith("UNKNOWN") } -> SendStatus.UNCONFIRMED
+            seen.size == execs.size -> SendStatus.DELIVERED
+            seen.isNotEmpty() -> SendStatus.PARTIAL
+            else -> SendStatus.PENDING
         }
+        return SendMark(status, seen)
+    }
+
+    /** Agents the app is currently waiting on, plus the one whose paced bubble is next. */
+    fun typing(conversationId: String): List<String> {
+        val waiting = executions.filter { it.state == "SENT_WAITING_REPLY" && message(it.messageId)?.conversationId == conversationId }
+            .map { it.agentId }
+        val next = Pacer.held.firstOrNull { it.conversationId == conversationId }?.senderId
+        return (listOfNotNull(next) + waiting).distinct()
     }
 
     fun changeConversation(id: String, change: (Conversation) -> Conversation) {
@@ -295,6 +318,7 @@ object Store {
 
     fun leave(conversationId: String) {
         conversations.removeAll { it.id == conversationId }
+        Pacer.drop(conversationId)
         // History stays; only work still waiting to be sent is dropped.
         val ids = messages.filter { it.conversationId == conversationId }.map { it.id }.toSet()
         executions.removeAll { it.messageId in ids && it.state != "REPLIED" }
