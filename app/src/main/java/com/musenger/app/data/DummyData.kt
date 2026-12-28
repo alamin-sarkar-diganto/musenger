@@ -172,11 +172,6 @@ object Store {
 
     fun handleOf(id: String) = if (id == EVERYONE) EVERYONE else identity(id).handle
     fun plain(text: String) = encodedRegex.replace(text) { "@" + handleOf(it.groupValues[1]) }
-    /** "@rem(1)" so a mention names exactly who must answer. */
-    fun plainWithUid(text: String) = encodedRegex.replace(text) { m ->
-        val id = m.groupValues[1]
-        "@" + handleOf(id) + (ConversationEngine.uidOf(id)?.let { "($it)" } ?: "")
-    }
 
     // Full freedom loop (v0.3.9): agents chat each other with no cap by
     // default. "off" is the only stop; "cholo" clears it and resumes.
@@ -302,14 +297,10 @@ object Store {
 
     /** Text actually injected into a recipient session for [message]. */
     fun deliveryText(message: Message, recipientId: String): String {
-        val conv = conversation(message.conversationId)
-        if (conv?.isGroup != true) return plain(message.text) // DM: sender is obvious
+        val plain = plain(message.text)
+        if (message.origin != "AGENT") return plain
         val mentioned = encodedRegex.findAll(message.text).any { it.groupValues[1] == recipientId }
-        return ConversationEngine.deliveryText(
-            identity(message.senderId).name, plainWithUid(message.text), mentioned,
-            senderId = message.senderId,
-            recipientName = identity(recipientId).name, recipientId = recipientId,
-        )
+        return ConversationEngine.deliveryText(identity(message.senderId).name, plain, mentioned)
     }
 
     /**
@@ -325,7 +316,7 @@ object Store {
         // Dedupe only an exact duplicate capture: same agent, same parent
         // message, same words. Natural repeats later in a long loop are
         // real chat and must not kill the chain (v0.3.9).
-        val encoded = encode(ConversationEngine.withUid(body, agentId))
+        val encoded = encode(body)
         if (messages.any {
                 it.senderId == agentId && it.conversationId == conversationId &&
                     it.replyTo == replyToMsgId && ConversationEngine.sameReply(it.text, encoded)
