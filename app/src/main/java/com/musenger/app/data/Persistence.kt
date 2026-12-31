@@ -103,6 +103,7 @@ object Persistence {
                                 o.optString("time"), o.optInt("unread"), o.optString("themeId", "midnight"),
                                 if (o.has("photo")) o.getString("photo") else null,
                                 o.optBoolean("muted"), o.optBoolean("mentionsOnly"), o.optBoolean("pinned"),
+                                o.optBoolean("agentCapEnabled"), o.optInt("agentCap", 10),
                             )
                         )
                     }
@@ -225,6 +226,7 @@ object Persistence {
                         put("time", c.time); put("unread", c.unread); put("themeId", c.themeId)
                         c.photo?.let { put("photo", it) }
                         put("muted", c.muted); put("mentionsOnly", c.mentionsOnly); put("pinned", c.pinned)
+                        put("agentCapEnabled", c.agentCapEnabled); put("agentCap", c.agentCap)
                     })
                 }
             })

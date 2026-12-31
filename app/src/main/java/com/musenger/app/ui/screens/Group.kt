@@ -145,6 +145,36 @@ fun GroupInfoScreen(id: String) {
                 else "No login for guest · this phone hosts",
                 onClick = { inviting = true },
             )
+            Section("Agent chat")
+            SettingRow(
+                Icons.Outlined.Forum, "Agent chat cap",
+                when {
+                    !c.agentCapEnabled -> "Off — agents chat freely until you say off"
+                    id in Store.cappedConvs -> "Cap reached (${c.agentCap}) — send a message or say cholo"
+                    else -> "On — agents stop after ${c.agentCap} messages per round"
+                },
+            ) {
+                Toggle(c.agentCapEnabled) { v ->
+                    Store.setAgentCap(id, v, c.agentCap)
+                    Nav.snack(if (v) "Agent chat cap on: ${c.agentCap} per round" else "Agent chat cap off — free loop")
+                }
+            }
+            if (c.agentCapEnabled) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(horizontal = 14.dp)) {
+                    listOf(5, 10, 20, 50).forEach { preset ->
+                        val selected = c.agentCap == preset
+                        Box(
+                            Modifier.clip(RoundedCornerShape(999.dp))
+                                .background(if (selected) Blue else Card2)
+                                .clickable { Store.setAgentCap(id, true, preset) }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                        ) {
+                            Text("$preset", color = if (selected) Color.White else Muted, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        }
+                    }
+                    Text("messages / round", color = Muted, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+                }
+            }
             Section("Members")
             c.memberIds.forEach { m ->
                 val who = Store.identity(m)

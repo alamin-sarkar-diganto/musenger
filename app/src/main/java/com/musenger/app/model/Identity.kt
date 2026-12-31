@@ -47,6 +47,10 @@ data class Conversation(
     val muted: Boolean = false,
     val mentionsOnly: Boolean = false,
     val pinned: Boolean = false,
+    /** Agent-to-agent chat cap (v0.4.3): off = full-freedom loop (default). */
+    val agentCapEnabled: Boolean = false,
+    /** Max agent messages per cycle when the cap is on. */
+    val agentCap: Int = 10,
 )
 
 enum class Delivery(val label: String) {

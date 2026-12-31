@@ -189,6 +189,37 @@ object Store {
     private val continueAttempts = mutableMapOf<String, Int>()
     fun noteLoopActivity(conversationId: String) { loopActivityAt[conversationId] = System.currentTimeMillis() }
 
+    // Agent chat cap (v0.4.3): per-group, persisted on the Conversation.
+    // OFF (default) = full-freedom loop. ON = agent-to-agent forwarding
+    // stops after agentCap agent messages in the current cycle; a user or
+    // guest message (new cycle) or "cholo" starts a fresh count.
+    val cappedConvs = mutableStateListOf<String>()
+
+    private fun agentMsgsInCycle(conversationId: String, cycleId: Int): Int =
+        messages.count {
+            it.conversationId == conversationId && it.origin == "AGENT" &&
+                it.cycleId == cycleId && !isJunk(it)
+        }
+
+    /** True when this agent message must not be forwarded because the cap is hit. */
+    private fun capReached(message: Message): Boolean {
+        val conv = conversation(message.conversationId) ?: return false
+        if (!conv.agentCapEnabled) return false
+        return agentMsgsInCycle(message.conversationId, message.cycleId) >= conv.agentCap
+    }
+
+    /** Group Settings: cap on/off + value. Turning it off resumes a capped chain. */
+    fun setAgentCap(conversationId: String, enabled: Boolean, cap: Int) {
+        changeConversation(conversationId) {
+            it.copy(agentCapEnabled = enabled, agentCap = cap.coerceIn(1, 500))
+        }
+        if (!enabled && conversationId in cappedConvs) {
+            cappedConvs.remove(conversationId)
+            resumeLast(conversationId, nextId++)
+            Persistence.save()
+        }
+    }
+
     fun send(conversationId: String, text: String, replyTo: Int? = null) {
         val body = encode(text.trim())
         if (body.isEmpty()) return
@@ -254,6 +285,7 @@ object Store {
         // dedupe, so "cholo" resumed nothing when the chain died on errors.
         executions.removeAll { it.messageId == fresh.id && it.state != "REPLIED" }
         continueAttempts.remove(conversationId)
+        cappedConvs.remove(conversationId) // "cholo" = fresh cycle, fresh cap count
         route(fresh)
         return true
     }
@@ -281,6 +313,13 @@ object Store {
         if (origin == ConversationEngine.Origin.AGENT && !conv.isGroup) return
         // "off" said: agent replies still publish, but are not forwarded.
         if (origin == ConversationEngine.Origin.AGENT && message.conversationId in stoppedConvs) return
+        // Agent chat cap (v0.4.3): reply publishes, forwarding stops at cap.
+        if (origin == ConversationEngine.Origin.AGENT && capReached(message)) {
+            if (message.conversationId !in cappedConvs) cappedConvs.add(message.conversationId)
+            activeLoopConvs.remove(message.conversationId)
+            return
+        }
+        if (origin != ConversationEngine.Origin.AGENT) cappedConvs.remove(message.conversationId)
         val targets = ConversationEngine.targets(
             message.senderId, memberAgents, ids - EVERYONE, EVERYONE in ids, repliedTo,
         )
@@ -388,6 +427,7 @@ object Store {
         var acted = false
         for (convId in activeLoopConvs.toList()) {
             if (convId in stoppedConvs) continue
+            if (convId in cappedConvs) continue // cap hit: only user/guest/cholo resumes
             val conv = conversation(convId) ?: continue
             if (!conv.isGroup) continue
             val msgIds = messages.filter { it.conversationId == convId }.map { it.id }.toSet()
