@@ -230,10 +230,13 @@ fun PersonRow(
     subtitle: AnnotatedString,
     leading: @Composable () -> Unit,
     onClick: () -> Unit = {},
+    onLongClick: (() -> Unit)? = null,
     trailing: @Composable () -> Unit = {},
 ) {
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 11.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .padding(horizontal = 10.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         leading()
@@ -247,8 +250,8 @@ fun PersonRow(
 }
 
 @Composable
-fun PersonRow(title: String, subtitle: String, leading: @Composable () -> Unit, onClick: () -> Unit = {}, trailing: @Composable () -> Unit = {}) =
-    PersonRow(title, AnnotatedString(subtitle), leading, onClick, trailing)
+fun PersonRow(title: String, subtitle: String, leading: @Composable () -> Unit, onClick: () -> Unit = {}, onLongClick: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}) =
+    PersonRow(title, AnnotatedString(subtitle), leading, onClick, onLongClick, trailing)
 
 @Composable
 fun Pill(text: String, color: Color, icon: ImageVector? = null) {

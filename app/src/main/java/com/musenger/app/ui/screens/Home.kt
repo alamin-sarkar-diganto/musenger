@@ -37,10 +37,12 @@ private fun previewOf(c: Conversation): String {
 fun HomeScreen() {
     var query by rememberSaveable { mutableStateOf("") }
     var tab by rememberSaveable { mutableStateOf(0) }
+    var menuFor by remember { mutableStateOf<Conversation?>(null) }
+    var confirmDelete by remember { mutableStateOf<Conversation?>(null) }
     val list = Store.conversations.filter {
         (tab == 0 || (tab == 1 && it.isGroup) || (tab == 2 && !it.isGroup)) &&
             (titleOf(it).contains(query, true) || previewOf(it).contains(query, true))
-    }
+    }.sortedByDescending { it.pinned }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.padding(start = 16.dp, end = 12.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Image(painterResource(R.drawable.logo), null, Modifier.size(38.dp))
@@ -63,9 +65,14 @@ fun HomeScreen() {
                         titleOf(c), previewOf(c),
                         leading = { if (c.isGroup) GroupAvatar(c, 44.dp) else Avatar(c.memberIds.first { it != ME }) },
                         onClick = { Nav.go(Screen.Chat(c.id)) },
+                        onLongClick = { menuFor = c },
                     ) {
                         Column(horizontalAlignment = Alignment.End) {
-                            Text(c.time, color = Muted, fontSize = 12.sp)
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (c.pinned) Icon(Icons.Outlined.PushPin, "Pinned", tint = Muted, modifier = Modifier.size(13.dp).padding(end = 2.dp))
+                                if (c.muted) Icon(Icons.Outlined.NotificationsOff, "Muted", tint = Muted, modifier = Modifier.size(13.dp).padding(end = 2.dp))
+                                Text(c.time, color = Muted, fontSize = 12.sp)
+                            }
                             if (c.unread > 0) {
                                 Box(Modifier.padding(top = 4.dp).size(20.dp).clip(CircleShape).background(Purple), contentAlignment = Alignment.Center) {
                                     Text("${c.unread}", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -84,4 +91,52 @@ fun HomeScreen() {
         }
         BottomNav(Screen.Home)
     }
+    menuFor?.let { c ->
+        val current = Store.conversation(c.id) ?: c
+        AlertDialog(
+            onDismissRequest = { menuFor = null },
+            containerColor = Card1,
+            title = { Text(titleOf(current)) },
+            text = {
+                Column {
+                    MenuItem(if (current.pinned) "Unpin chat" else "Pin chat") {
+                        Store.togglePin(current.id); menuFor = null
+                        Nav.snack(if (current.pinned) "Chat unpinned" else "Chat pinned to top")
+                    }
+                    MenuItem(if (current.unread > 0) "Mark as read" else "Mark as unread") {
+                        if (current.unread > 0) Store.markRead(current.id) else Store.markUnread(current.id)
+                        menuFor = null
+                    }
+                    MenuItem(if (current.muted) "Unmute" else "Mute") {
+                        Store.changeConversation(current.id) { it.copy(muted = !it.muted) }; menuFor = null
+                        Nav.snack(if (current.muted) "Chat unmuted" else "Chat muted")
+                    }
+                    MenuItem("Delete chat", Bad) { confirmDelete = current; menuFor = null }
+                }
+            },
+            confirmButton = { TextButton({ menuFor = null }) { Text("Cancel", color = Mention) } },
+        )
+    }
+    confirmDelete?.let { c ->
+        AlertDialog(
+            onDismissRequest = { confirmDelete = null },
+            containerColor = Card1,
+            title = { Text("Delete this chat?") },
+            text = { Text("\"${titleOf(c)}\" and its messages will be deleted from this phone.", color = Muted) },
+            confirmButton = {
+                TextButton({
+                    Store.deleteChat(c.id); confirmDelete = null; Nav.snack("Chat deleted")
+                }) { Text("Delete", color = Bad) }
+            },
+            dismissButton = { TextButton({ confirmDelete = null }) { Text("Cancel", color = Mention) } },
+        )
+    }
+}
+
+@Composable
+private fun MenuItem(label: String, color: Color = Fg, onClick: () -> Unit) {
+    Text(
+        label, color = color, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 12.dp),
+    )
 }

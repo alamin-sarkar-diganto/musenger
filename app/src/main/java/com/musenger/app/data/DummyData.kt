@@ -463,6 +463,19 @@ object Store {
         }
     }
 
+    fun togglePin(conversationId: String) =
+        changeConversation(conversationId) { it.copy(pinned = !it.pinned) }
+
+    fun markUnread(conversationId: String) =
+        changeConversation(conversationId) { if (it.unread == 0) it.copy(unread = 1) else it }
+
+    /** Delete chat: conversation + its messages gone (confirm in UI first). */
+    fun deleteChat(conversationId: String) {
+        leave(conversationId)
+        messages.removeAll { it.conversationId == conversationId }
+        Persistence.save()
+    }
+
     fun leave(conversationId: String) {
         conversations.removeAll { it.id == conversationId }
         Pacer.drop(conversationId)

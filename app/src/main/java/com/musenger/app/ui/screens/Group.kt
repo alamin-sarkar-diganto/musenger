@@ -143,7 +143,8 @@ fun GroupInfoScreen(id: String) {
                     if (GuestHost.guestOnline) "${GuestHost.guestName ?: "Guest"} is in the chat"
                     else "Invite live — tap to copy or turn off"
                 else "No login for guest · this phone hosts",
-            ) { inviting = true }
+                onClick = { inviting = true },
+            )
             Section("Members")
             c.memberIds.forEach { m ->
                 val who = Store.identity(m)

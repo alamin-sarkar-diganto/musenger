@@ -102,7 +102,7 @@ object Persistence {
                                 if (o.has("previewSenderId") && !o.isNull("previewSenderId")) o.getString("previewSenderId") else null,
                                 o.optString("time"), o.optInt("unread"), o.optString("themeId", "midnight"),
                                 if (o.has("photo")) o.getString("photo") else null,
-                                o.optBoolean("muted"), o.optBoolean("mentionsOnly"),
+                                o.optBoolean("muted"), o.optBoolean("mentionsOnly"), o.optBoolean("pinned"),
                             )
                         )
                     }
@@ -224,7 +224,7 @@ object Persistence {
                         c.previewSenderId?.let { put("previewSenderId", it) }
                         put("time", c.time); put("unread", c.unread); put("themeId", c.themeId)
                         c.photo?.let { put("photo", it) }
-                        put("muted", c.muted); put("mentionsOnly", c.mentionsOnly)
+                        put("muted", c.muted); put("mentionsOnly", c.mentionsOnly); put("pinned", c.pinned)
                     })
                 }
             })

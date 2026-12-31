@@ -46,6 +46,7 @@ data class Conversation(
     val photo: String? = null,
     val muted: Boolean = false,
     val mentionsOnly: Boolean = false,
+    val pinned: Boolean = false,
 )
 
 enum class Delivery(val label: String) {

@@ -68,6 +68,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installCrashCapture()
         AppPrefs.init(this)
         com.musenger.app.data.Notify.init(this)
         com.musenger.app.data.Persistence.init(this)
@@ -100,6 +101,28 @@ class MainActivity : ComponentActivity() {
             }
         }
         com.musenger.app.data.ReplyEngine.attach(findViewById(android.R.id.content))
+    }
+
+    /** Save last crash; show it once on next launch so one screenshot explains it. */
+    private fun installCrashCapture() {
+        val file = java.io.File(filesDir, "last_crash.txt")
+        runCatching {
+            if (file.exists()) {
+                val text = file.readText().take(1500)
+                file.delete()
+                if (text.isNotBlank()) Nav.info("Last crash", text)
+            }
+        }
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                file.writeText(
+                    "Musenger crashed\n" + error.javaClass.name + ": " + (error.message ?: "") +
+                        "\n" + error.stackTrace.take(12).joinToString("\n") { "at $it" },
+                )
+            }
+            previous?.uncaughtException(thread, error)
+        }
     }
 
     /** Asks for the panel's fastest mode at the current resolution. The system may refuse. */
