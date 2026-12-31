@@ -135,6 +135,10 @@ object Persistence {
                 Store.stoppedConvs.clear()
                 for (i in 0 until arr.length()) Store.stoppedConvs.add(arr.getString(i))
             }
+            root.optJSONObject("guestNames")?.let { obj ->
+                Store.guestNames.clear()
+                obj.keys().forEach { k -> Store.guestNames[k] = obj.optString(k, "Guest") }
+            }
             root.optJSONArray("executions")?.let { arr ->
                 Store.executions.clear()
                 for (i in 0 until arr.length()) {
@@ -161,6 +165,7 @@ object Persistence {
         val conversations: List<Conversation>, val messages: List<Message>,
         val executions: List<Execution>, val nextId: Int,
         val continueConvs: List<String>, val stoppedConvs: List<String>,
+        val guestNames: Map<String, String> = emptyMap(),
     )
 
     /**
@@ -175,7 +180,7 @@ object Persistence {
             val snap = Snapshot(
                 Store.identities.toList(), Store.sessions.toList(), Store.conversations.toList(),
                 Store.messages.toList(), Store.executions.toList(), Store.peekNextId(),
-                Store.continueConvs.toList(), Store.stoppedConvs.toList(),
+                Store.continueConvs.toList(), Store.stoppedConvs.toList(), Store.guestNames.toMap(),
             )
             writer.execute {
                 runCatching {
@@ -238,6 +243,7 @@ object Persistence {
             root.put("nextId", snap.nextId)
             root.put("continueConvs", JSONArray(snap.continueConvs))
             root.put("stoppedConvs", JSONArray(snap.stoppedConvs))
+            root.put("guestNames", JSONObject(snap.guestNames))
             root.put("executions", JSONArray().apply {
                 snap.executions.forEach { e ->
                     put(JSONObject().apply {

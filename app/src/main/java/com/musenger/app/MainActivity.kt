@@ -72,6 +72,7 @@ class MainActivity : ComponentActivity() {
         com.musenger.app.data.Notify.init(this)
         com.musenger.app.data.Persistence.init(this)
         com.musenger.app.data.ReplyEngine.init(this)
+        com.musenger.app.data.GuestHost.init(this)
         enableEdgeToEdge()
         preferHighRefresh()
         setContent {

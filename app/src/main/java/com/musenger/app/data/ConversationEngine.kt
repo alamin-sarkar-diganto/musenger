@@ -21,7 +21,7 @@ package com.musenger.app.data
  * logged-in WebView session pipeline.
  */
 object ConversationEngine {
-    enum class Origin { USER, AGENT, SYSTEM }
+    enum class Origin { USER, AGENT, GUEST, SYSTEM }
     enum class Decision { RESPOND, IGNORE, WAIT }
 
     // Full freedom loop (v0.3.9): no depth / per-cycle / per-agent cap, no
@@ -49,7 +49,11 @@ object ConversationEngine {
         }
     }
 
-    fun originOf(senderId: String): Origin = if (senderId == ME) Origin.USER else Origin.AGENT
+    fun originOf(senderId: String): Origin = when {
+        senderId == ME -> Origin.USER
+        senderId.startsWith("guest_") -> Origin.GUEST
+        else -> Origin.AGENT
+    }
 
 
     /**
@@ -68,7 +72,7 @@ object ConversationEngine {
     ): List<String> {
         val members = memberAgentIds.distinct()
         return when (originOf(senderId)) {
-            Origin.USER -> when {
+            Origin.USER, Origin.GUEST -> when {
                 everyoneMentioned -> members
                 mentionedIds.isNotEmpty() -> mentionedIds.filter { it in members }
                 repliedToSenderId != null && repliedToSenderId in members -> listOf(repliedToSenderId)

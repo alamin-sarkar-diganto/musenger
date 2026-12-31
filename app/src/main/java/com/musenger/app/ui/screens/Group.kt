@@ -111,6 +111,7 @@ private fun ActionTile(icon: ImageVector, label: String, modifier: Modifier, onC
 fun GroupInfoScreen(id: String) {
     val c = Store.conversation(id) ?: return
     var editing by remember { mutableStateOf(false) }
+    var inviting by remember { mutableStateOf(false) }
     val choosePhoto = rememberPhotoPicker { path -> Store.changeConversation(id) { it.copy(photo = path) } }
     Column(Modifier.fillMaxSize()) {
         TopBar("Group Info") { IconAction(Icons.Outlined.Edit, "Edit") { editing = true } }
@@ -135,6 +136,14 @@ fun GroupInfoScreen(id: String) {
                 Store.setGroupTheme(id, t.id)
                 Nav.snack("${t.name} theme applied to ${c.title}")
             }
+            Section("Guest invite")
+            SettingRow(
+                Icons.Outlined.PersonAdd, "Invite a guest (web link)",
+                if (GuestHost.conversationId == id && GuestHost.status != GuestHost.Status.OFF)
+                    if (GuestHost.guestOnline) "${GuestHost.guestName ?: "Guest"} is in the chat"
+                    else "Invite live — tap to copy or turn off"
+                else "No login for guest · this phone hosts",
+            ) { inviting = true }
             Section("Members")
             c.memberIds.forEach { m ->
                 val who = Store.identity(m)
@@ -155,6 +164,8 @@ fun GroupInfoScreen(id: String) {
             }
         }
     }
+
+    if (inviting) GuestInviteSheet(id) { inviting = false }
 
     if (editing) {
         var title by remember { mutableStateOf(c.title) }
@@ -182,5 +193,81 @@ fun GroupInfoScreen(id: String) {
             },
             dismissButton = { TextButton({ editing = false }) { Text("Cancel", color = Mention) } },
         )
+    }
+}
+
+/**
+ * Guest web invite (v0.4.1): this phone hosts; the link is the secret.
+ * Guest opens it in a browser, enters a name (no login), sees this group
+ * and chats. Off / regenerate revokes the old link immediately.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun GuestInviteSheet(conversationId: String, onClose: () -> Unit) {
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val activeHere = GuestHost.conversationId == conversationId && GuestHost.status != GuestHost.Status.OFF
+    val link = if (activeHere) GuestHost.inviteLink else null
+    ModalBottomSheet(onDismissRequest = onClose, containerColor = Surface1) {
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text("Invite a guest", fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            Text(
+                "Your phone hosts this chat. Anyone with the link opens it in a browser, " +
+                    "enters a name (no login), sees this group and can chat with you and the agents. " +
+                    "Keep this phone online while they chat.",
+                color = Muted, fontSize = 13.sp,
+            )
+            if (link == null) {
+                GradientButton("Create invite link", Modifier.fillMaxWidth()) {
+                    GuestHost.enable(conversationId)
+                    Nav.snack("Invite link created")
+                }
+            } else {
+                val statusText = when (GuestHost.status) {
+                    GuestHost.Status.ONLINE -> "Invite live — this phone is hosting"
+                    GuestHost.Status.CONNECTING -> "Connecting…"
+                    GuestHost.Status.ERROR -> GuestHost.statusDetail.ifBlank { "Relay unreachable — retrying" }
+                    GuestHost.Status.OFF -> "Invite off"
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Dot(GuestHost.status == GuestHost.Status.ONLINE)
+                    Text(statusText, fontSize = 13.sp, modifier = Modifier.padding(start = 8.dp))
+                }
+                if (GuestHost.guestOnline) Text(
+                    "${GuestHost.guestName ?: "Guest"} is in the chat now",
+                    color = Mention, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+                )
+                Text(
+                    link, fontSize = 12.sp, color = Muted,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Card2).padding(10.dp),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SoftButton("Copy link", Modifier.weight(1f)) {
+                        clipboard.setText(androidx.compose.ui.text.AnnotatedString(link))
+                        Nav.snack("Invite link copied")
+                    }
+                    SoftButton("Share", Modifier.weight(1f)) {
+                        val intent = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(android.content.Intent.EXTRA_TEXT, link)
+                        }
+                        context.startActivity(android.content.Intent.createChooser(intent, "Share invite link"))
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SoftButton("New link (revoke old)", Modifier.weight(1f)) {
+                        GuestHost.regenerate(conversationId)
+                        Nav.snack("Old link revoked — share the new one")
+                    }
+                    SoftButton("Turn off", Modifier.weight(1f), color = Bad) {
+                        GuestHost.disable()
+                        Nav.snack("Invite off — link no longer works")
+                    }
+                }
+            }
+        }
     }
 }

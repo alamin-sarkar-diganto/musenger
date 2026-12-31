@@ -36,8 +36,12 @@ object Store {
         "agent_03" to R.drawable.avatar_yor, "agent_04" to R.drawable.avatar_anya,
     )
 
+    /** Web guests (v0.4.1): display names only; never agent identities, never sessions. */
+    val guestNames = mutableStateMapOf<String, String>()
+
     fun identity(id: String): Identity = identities.firstOrNull { it.id == id }
-        ?: Identity(id, "Unknown", "unknown", "unknown", "", null, null)
+        ?: if (id.startsWith("guest_")) Identity(id, guestNames[id] ?: "Guest", "guest", "guest", "Web guest", null, null)
+        else Identity(id, "Unknown", "unknown", "unknown", "", null, null)
 
     fun update(value: Identity) {
         val i = identities.indexOfFirst { it.id == value.id }
@@ -208,6 +212,25 @@ object Store {
         Persistence.save()
     }
 
+    /**
+     * Web guest message (v0.4.1), hosted on this phone: attributed to the
+     * guest, routed to agents like a user message. Flow commands ("off" /
+     * "cholo") stay owner-only — a guest saying them is just chat.
+     */
+    fun sendGuest(conversationId: String, guestId: String, guestName: String, text: String): Message? {
+        val body = encode(text.trim().take(2000))
+        if (body.isEmpty() || conversation(conversationId) == null) return null
+        guestNames[guestId] = guestName.trim().take(40).ifBlank { "Guest" }
+        val id = nextId++
+        val m = Message(id, conversationId, guestId, body, now(), null,
+            origin = "GUEST", depth = 0, cycleId = id, createdAtMs = System.currentTimeMillis())
+        messages.add(m)
+        touch(conversationId, body, guestId, m.time, 1)
+        route(m)
+        Persistence.save()
+        return m
+    }
+
     /** "off": no more agent-to-agent forwarding here until "cholo". Queued auto work is dropped. */
     private fun halt(conversationId: String) {
         continueConvs.remove(conversationId)
@@ -244,7 +267,7 @@ object Store {
      * then decides RESPOND/IGNORE itself in its own session.
      */
     /** IGNORE bubbles and prompt echoes (including ones saved by older versions) are never shown or forwarded. */
-    fun isJunk(m: Message): Boolean = m.senderId != ME &&
+    fun isJunk(m: Message): Boolean = m.senderId != ME && !m.senderId.startsWith("guest_") &&
         (ConversationEngine.isIgnoreReply(m.text) || ConversationEngine.hasPromptText(m.text))
 
     fun route(message: Message) {
@@ -298,6 +321,10 @@ object Store {
     /** Text actually injected into a recipient session for [message]. */
     fun deliveryText(message: Message, recipientId: String): String {
         val plain = plain(message.text)
+        if (message.origin == "GUEST") {
+            val mentioned = encodedRegex.findAll(message.text).any { it.groupValues[1] == recipientId }
+            return ConversationEngine.deliveryText(identity(message.senderId).name + " (guest)", plain, mentioned)
+        }
         if (message.origin != "AGENT") return plain
         val mentioned = encodedRegex.findAll(message.text).any { it.groupValues[1] == recipientId }
         return ConversationEngine.deliveryText(identity(message.senderId).name, plain, mentioned)

@@ -400,6 +400,7 @@ fun ChatScreen(id: String, highlight: Int?) {
     if (c == null) { LaunchedEffect(Unit) { Nav.back() }; return }
     val theme = groupTheme(c.themeId)
     var menu by remember { mutableStateOf<Message?>(null) }
+    var inviting by remember { mutableStateOf(false) }
     var replyTo by remember { mutableStateOf<Message?>(null) }
     // Derived so typing / unrelated state never re-filters or recomposes the list.
     val list by remember(id) {
@@ -442,6 +443,7 @@ fun ChatScreen(id: String, highlight: Int?) {
             leading = { if (c.isGroup) GroupAvatar(c, 40.dp) else Avatar(other, 40.dp) },
             onTitle = { Nav.go(if (c.isGroup) Screen.GroupInfo(id) else Screen.AgentProfile(other)) },
         ) {
+            if (c.isGroup) IconAction(Icons.Outlined.PersonAdd, "Invite a guest") { inviting = true }
             if (c.isGroup) IconAction(Icons.Outlined.Palette, "Group theme") { Nav.go(Screen.GroupInfo(id)) }
             IconAction(Icons.Outlined.Search, "Search in chat") { Nav.go(Screen.ConversationSearch(id)) }
         }
@@ -513,6 +515,7 @@ fun ChatScreen(id: String, highlight: Int?) {
     }
 
     menu?.let { m -> MessageActions(m, onReply = { replyTo = m }, onClose = { menu = null }) }
+    if (inviting) GuestInviteSheet(id) { inviting = false }
 }
 
 @Composable
@@ -543,6 +546,7 @@ fun ThreadScreen(rootId: Int) {
     var draft by rememberSaveable { mutableStateOf("") }
     var replyTo by remember { mutableStateOf<Message?>(root) }
     var menu by remember { mutableStateOf<Message?>(null) }
+    var inviting by remember { mutableStateOf(false) }
     val thread by remember(rootId) {
         derivedStateOf {
             val hidden = Pacer.held.mapTo(HashSet()) { it.id }

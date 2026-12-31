@@ -41,20 +41,20 @@ jobs:
 
       - name: Prepare APK
         run: |
-          cp app/build/outputs/apk/release/app-release-unsigned.apk Musenger-v0.3.9-unsigned.apk
-          ls -lh Musenger-v0.3.9-unsigned.apk
+          cp app/build/outputs/apk/release/app-release-unsigned.apk Musenger-v0.4.1-unsigned.apk
+          ls -lh Musenger-v0.4.1-unsigned.apk
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Musenger-v0.3.9-unsigned
-          path: Musenger-v0.3.9-unsigned.apk
+          name: Musenger-v0.4.1-unsigned
+          path: Musenger-v0.4.1-unsigned.apk
 
       - name: Publish release asset
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TAG="musenger-v0.3.9-${{ github.run_number }}"
-          gh release create "$TAG" Musenger-v0.3.9-unsigned.apk \
-            --title "Musenger v0.3.9 $TAG" \
-            --notes "Musenger v0.3.9 full freedom loop, no cap, only off stops. Unsigned CI build; owner re-signs locally with the same signing key." \
+          TAG="musenger-v0.4.1-${{ github.run_number }}"
+          gh release create "$TAG" Musenger-v0.4.1-unsigned.apk \
+            --title "Musenger v0.4.1 $TAG" \
+            --notes "Musenger v0.4.1 guest web invite, phone is local host, encrypted relay. Unsigned CI build; owner re-signs locally with the same signing key." \
             --target "${{ github.sha }}"

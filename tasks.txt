@@ -1,0 +1,7 @@
+1. Guest protocol core (pure Kotlin): room/key generation, AES-GCM seal/open, payload JSON shapes. Done = JVM test seals/opens, wrong key fails.
+2. Minimal MQTT 3.1.1 client (Android TLS socket): connect/subscribe/publish/ping/reconnect. Done = compiles, packet encode/decode unit-tested.
+3. Store guest support: GUEST origin routing like user, guest display names persisted, owner-only flow commands. Done = engine sim test passes, existing tests still pass.
+4. GuestHost service: invite state persisted, host heartbeat, history sync, guest message in, group messages out, typing out, on/off/regenerate revoke. Done = compiles + protocol sim.
+5. Invite UI: group info + chat header entry, invite sheet (link copy/share, on/off, regenerate, honest status). Done = ux_check strict >=90.
+6. Guest web page: static HTML, own MQTT-over-WSS client, AES-GCM via SubtleCrypto, name entry, history, live chat, states. Done = live URL loads, screenshot checked, broker round-trip sim passes.
+7. Version bump 0.4.1 (32), build (gate/Actions), sign same key, verify cert/zipalign/arsc, source zip, REPORT.md. Done = APK in your_files/musenger-apks with exact numbers.
