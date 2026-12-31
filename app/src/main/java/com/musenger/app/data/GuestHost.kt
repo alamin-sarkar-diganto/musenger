@@ -76,7 +76,7 @@ object GuestHost {
      * shared with a guest.
      */
     fun enable(convId: String): String {
-        if (Store.conversation(convId)?.isGroup != true) return 
+        if (Store.conversation(convId)?.isGroup != true) return ""
         if (room == null || key == null || conversationId != convId) {
             room = GuestCrypto.newRoom()
             key = GuestCrypto.newKey()
@@ -92,7 +92,7 @@ object GuestHost {
 
     /** New room + key: the old link stops working immediately. */
     fun regenerate(convId: String): String {
-        if (Store.conversation(convId)?.isGroup != true) return 
+        if (Store.conversation(convId)?.isGroup != true) return ""
         publishSealed(JSONObject().put("t", "revoked"))
         stopClient()
         room = GuestCrypto.newRoom()
