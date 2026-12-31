@@ -257,6 +257,23 @@ fun GuestInviteSheet(conversationId: String, onClose: () -> Unit) {
                         context.startActivity(android.content.Intent.createChooser(intent, "Share invite link"))
                     }
                 }
+                Text(
+                    if (KeepAlive.running) "Background hosting is on — Musenger will keep running while the invite is live."
+                    else "Background hosting starts with the invite so Android does not kill Musenger quickly.",
+                    color = Muted, fontSize = 12.sp,
+                )
+                if (!KeepAlive.batteryExempt(context)) {
+                    SoftButton("Allow background run (battery)", Modifier.fillMaxWidth()) {
+                        runCatching {
+                            context.startActivity(
+                                android.content.Intent(
+                                    android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    android.net.Uri.parse("package:" + context.packageName),
+                                ),
+                            )
+                        }
+                    }
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     SoftButton("New link (revoke old)", Modifier.weight(1f)) {
                         GuestHost.regenerate(conversationId)

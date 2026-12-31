@@ -14,3 +14,5 @@
 - Existing loop/login/picker code must not break; targeted additions only.
 - Same package (com.musenger.app), same name (Musenger), same signing key.
 - GitHub Actions build previously approved for Musenger (local RAM low).
+- Scope: "just group chat invite only" — no DM/other chats/screens/settings for guest.
+- Background: "Musenger er bg run on koro jate bg tew kisu kkhon rakhle kill na hoy" — foreground service while hosting/loop active; OEM/force-stop limits disclosed.

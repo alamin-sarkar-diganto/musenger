@@ -5,3 +5,4 @@
 5. Invite UI: group info + chat header entry, invite sheet (link copy/share, on/off, regenerate, honest status). Done = ux_check strict >=90.
 6. Guest web page: static HTML, own MQTT-over-WSS client, AES-GCM via SubtleCrypto, name entry, history, live chat, states. Done = live URL loads, screenshot checked, broker round-trip sim passes.
 7. Version bump 0.4.1 (32), build (gate/Actions), sign same key, verify cert/zipalign/arsc, source zip, REPORT.md. Done = APK in your_files/musenger-apks with exact numbers.
+8. Background keep-alive: foreground service + notification + wake lock + battery exemption flow + restart recovery. Done = compiles in Actions, manifest service/permissions present.

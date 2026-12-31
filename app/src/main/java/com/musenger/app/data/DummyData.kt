@@ -286,6 +286,7 @@ object Store {
         )
         if (origin == ConversationEngine.Origin.AGENT) {
             activeLoopConvs.add(message.conversationId); noteLoopActivity(message.conversationId)
+            KeepAlive.ensure()
         }
         targets.forEach { agentId ->
             if (executions.any { it.messageId == message.id && it.agentId == agentId }) return@forEach

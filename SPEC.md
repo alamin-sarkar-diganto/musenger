@@ -51,3 +51,15 @@ empty chat, error with retry. English labels, existing dark-anime theme.
 - APK: same package/name/signing cert, zipalign ok, resources.arsc stored.
 - Guest page live URL verified loading + screenshot-checked.
 - Phone behaviour honestly labelled phone-untested until owner confirms.
+
+## Scope lock (user, 2026-12-31)
+Guest invite is group-chat only: no DM access, no other chats, screens, or
+settings for the guest. Host enforces isGroup before enabling/regenerating.
+
+## Background run (user, 2026-12-31)
+While the guest invite host or the group loop is active, a foreground
+service (dataSync type, persistent honest notification, bounded partial
+wake lock, START_STICKY restart recovery) keeps Musenger running in the
+background. In-app battery-optimization exemption request (user consent).
+Limits: OEM battery managers can still kill it; force-stop stops it;
+service stops itself when no hosting/loop work remains.

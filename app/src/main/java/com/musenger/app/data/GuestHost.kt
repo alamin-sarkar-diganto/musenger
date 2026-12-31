@@ -54,6 +54,7 @@ object GuestHost {
     private val hostTopic get() = "musenger/v1/$room/h"
 
     fun init(context: Context) {
+        KeepAlive.init(context)
         if (prefs != null) return
         val p = context.applicationContext.getSharedPreferences("musenger_guest", Context.MODE_PRIVATE)
         prefs = p
@@ -64,12 +65,18 @@ object GuestHost {
             if (room != null && key != null && conversationId != null) {
                 inviteLink = buildLink()
                 start()
+                KeepAlive.ensure()
             }
         }
     }
 
-    /** Create (or move) the invite for [convId] and go online. Returns the link. */
+    /**
+     * Create (or move) the invite for [convId] and go online. Returns the
+     * link. Group chat only: a DM or unknown conversation can never be
+     * shared with a guest.
+     */
     fun enable(convId: String): String {
+        if (Store.conversation(convId)?.isGroup != true) return 
         if (room == null || key == null || conversationId != convId) {
             room = GuestCrypto.newRoom()
             key = GuestCrypto.newKey()
@@ -79,11 +86,13 @@ object GuestHost {
         persist(true)
         inviteLink = buildLink()
         start()
+        KeepAlive.ensure()
         return inviteLink ?: ""
     }
 
     /** New room + key: the old link stops working immediately. */
     fun regenerate(convId: String): String {
+        if (Store.conversation(convId)?.isGroup != true) return 
         publishSealed(JSONObject().put("t", "revoked"))
         stopClient()
         room = GuestCrypto.newRoom()
