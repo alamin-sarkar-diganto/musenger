@@ -43,6 +43,7 @@ object GuestHost {
     var inviteLink by mutableStateOf<String?>(null); private set
 
     private var room: String? = null
+    private var lastRevokedRoom: String? = null // revoke -> next URL must differ
     private var key: ByteArray? = null
     @Volatile private var client: MqttClient? = null
     @Volatile private var generation = 0
@@ -75,10 +76,16 @@ object GuestHost {
      * link. Group chat only: a DM or unknown conversation can never be
      * shared with a guest.
      */
+    private fun freshRoom(): String {
+        var r = GuestCrypto.newRoom()
+        while (r == room || r == lastRevokedRoom) r = GuestCrypto.newRoom()
+        return r
+    }
+
     fun enable(convId: String): String {
         if (Store.conversation(convId)?.isGroup != true) return ""
         if (room == null || key == null || conversationId != convId) {
-            room = GuestCrypto.newRoom()
+            room = freshRoom()
             key = GuestCrypto.newKey()
             seenGuestMids.clear()
         }
@@ -95,7 +102,8 @@ object GuestHost {
         if (Store.conversation(convId)?.isGroup != true) return ""
         publishSealed(JSONObject().put("t", "revoked"))
         stopClient()
-        room = GuestCrypto.newRoom()
+        lastRevokedRoom = room
+        room = freshRoom()
         key = GuestCrypto.newKey()
         seenGuestMids.clear()
         guestName = null; guestSeenAtMs = 0L
@@ -114,6 +122,7 @@ object GuestHost {
         status = Status.OFF; statusDetail = ""
         guestName = null; guestSeenAtMs = 0L
         inviteLink = null
+        lastRevokedRoom = room
         room = null; key = null; conversationId = null
         persist(false)
     }
