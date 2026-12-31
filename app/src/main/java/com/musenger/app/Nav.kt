@@ -12,6 +12,7 @@ sealed interface Screen {
     data object Settings : Screen
     data class Chat(val id: String, val highlight: Int? = null) : Screen
     data class GroupInfo(val id: String) : Screen
+    data class GroupCall(val id: String) : Screen
     data object NewGroup : Screen
     data class AgentProfile(val id: String) : Screen
     data class EditIdentity(val id: String) : Screen

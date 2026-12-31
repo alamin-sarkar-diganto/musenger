@@ -184,6 +184,7 @@ private fun Route(s: Screen) {
         Screen.Settings -> SettingsScreen()
         is Screen.Chat -> ChatScreen(s.id, s.highlight)
         is Screen.GroupInfo -> GroupInfoScreen(s.id)
+        is Screen.GroupCall -> GroupCallScreen(s.id)
         Screen.NewGroup -> NewGroupScreen()
         is Screen.AgentProfile -> AgentProfileScreen(s.id)
         is Screen.EditIdentity -> EditIdentityScreen(s.id)

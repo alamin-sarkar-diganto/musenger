@@ -443,6 +443,7 @@ fun ChatScreen(id: String, highlight: Int?) {
             leading = { if (c.isGroup) GroupAvatar(c, 40.dp) else Avatar(other, 40.dp) },
             onTitle = { Nav.go(if (c.isGroup) Screen.GroupInfo(id) else Screen.AgentProfile(other)) },
         ) {
+            if (c.isGroup) IconAction(Icons.Outlined.Call, "Group call") { Nav.go(Screen.GroupCall(id)) }
             if (c.isGroup) IconAction(Icons.Outlined.PersonAdd, "Invite a guest") { inviting = true }
             if (c.isGroup) IconAction(Icons.Outlined.Palette, "Group theme") { Nav.go(Screen.GroupInfo(id)) }
             IconAction(Icons.Outlined.Search, "Search in chat") { Nav.go(Screen.ConversationSearch(id)) }
