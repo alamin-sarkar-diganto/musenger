@@ -27,6 +27,28 @@ import org.json.JSONObject
  * chat. If the group chat cannot be found/created, the job fails honestly
  * instead of falling back to the main chat.
  */
+/**
+ * Session WebView that never reports itself hidden (v0.4.3).
+ *
+ * Root cause of "minimize korle send hoy na": these WebViews live in the
+ * Activity window. Minimizing makes the window invisible, Chromium marks
+ * the page hidden and throttles/pauses JS timers and rendering, so the DOM
+ * send pipeline stalls even though the foreground service keeps the process
+ * alive. onResume()/resumeTimers() do not override window visibility.
+ * Forcing VISIBLE here keeps document.visibilityState == "visible" and the
+ * page's timers running while Musenger is in the background. The view is
+ * still underneath the app UI, takes no touches and is never shown.
+ */
+class SessionWebView(context: Context) : WebView(context) {
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(View.VISIBLE)
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, View.VISIBLE)
+    }
+}
+
 object ReplyEngine {
     private const val TAG = "MusengerPipe"
     private const val REPLY_TIMEOUT_MS = 180_000L
@@ -245,8 +267,14 @@ object ReplyEngine {
         val ctx = appContext ?: return null
         if (host == null) return null
         return runCatching {
-            val wv = WebView(ctx)
+            val wv = SessionWebView(ctx)
             SessionProfile.apply(wv, agentId, ctx)
+            // Renderer must not be treated as waivable/background when the
+            // app is minimized; the send pipeline runs inside this page.
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                wv.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            }
+            wv.onResume(); wv.resumeTimers()
             // Hidden behind the app: it must never take touches, focus or screen reader attention.
             wv.setOnTouchListener { _, _ -> true }
             wv.isFocusable = false
@@ -469,6 +497,23 @@ object ReplyEngine {
         Store.agents.filter { Store.connected(it.id) }.forEach { process(it.id) }
     }
 
+    /**
+     * v0.4.3: called when the Activity stops (minimized) and periodically by
+     * the foreground service. Resumes every session page and makes sure the
+     * keep-alive service is up whenever send/reply work exists, so a queued
+     * message still goes out with the app in the background.
+     */
+    fun keepSessionsAwake() {
+        main.post {
+            webViews.values.forEach { wv -> runCatching { wv.onResume(); wv.resumeTimers() } }
+            if (jobs.isNotEmpty() || Store.executions.any {
+                    it.state == "QUEUED" || it.state == "RETRY_WAIT" ||
+                        it.state.startsWith("SENDING") || it.state == "SENT_WAITING_REPLY"
+                }
+            ) KeepAlive.ensure()
+        }
+    }
+
     fun process(agentId: String) {
         if (agentId in jobs || !Store.connected(agentId)) return
         // User messages FIFO; agent messages newest first (old queued agent
@@ -491,6 +536,7 @@ object ReplyEngine {
         val job = Job(exec.id, agentId, msg.conversationId, msg.id, Store.deliveryText(msg, agentId), wv)
         jobs[agentId] = job
         wv.onResume(); wv.resumeTimers()
+        KeepAlive.ensure() // v0.4.3: a send in flight keeps the service up if minimized
         stage(job, "group chat")
         ensureGroup(job)
     }

@@ -29,10 +29,18 @@ object KeepAlive {
 
     fun init(context: Context) { appContext = context.applicationContext }
 
-    /** Start the foreground service if hosting/loop work exists. Safe to call often. */
+    /** Send/reply work that must survive minimizing (v0.4.3). */
+    fun hasPendingWork(): Boolean = Store.executions.any {
+        it.state == "QUEUED" || it.state == "RETRY_WAIT" ||
+            it.state.startsWith("SENDING") || it.state == "SENT_WAITING_REPLY"
+    }
+
+    /** Start the foreground service if hosting/loop/send work exists. Safe to call often. */
     fun ensure() {
         val c = appContext ?: return
-        if (GuestHost.status == GuestHost.Status.OFF && Store.activeLoopConvs.isEmpty()) return
+        if (GuestHost.status == GuestHost.Status.OFF && Store.activeLoopConvs.isEmpty() &&
+            !hasPendingWork()
+        ) return
         runCatching {
             val intent = Intent(c, HostService::class.java)
             if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(intent) else c.startService(intent)
@@ -128,13 +136,19 @@ class HostService : Service() {
                 Thread.sleep(20_000)
                 val hosting = GuestHost.status != GuestHost.Status.OFF
                 val loopWork = Store.activeLoopConvs.isNotEmpty() ||
-                    Store.executions.any { it.state == "QUEUED" || it.state == "SENT_WAITING_REPLY" }
+                    Store.executions.any {
+                        it.state == "QUEUED" || it.state == "RETRY_WAIT" ||
+                            it.state.startsWith("SENDING") || it.state == "SENT_WAITING_REPLY"
+                    }
                 if (!hosting && !loopWork) {
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                     break
                 }
                 acquireWakeLock()
+                // v0.4.3: while backgrounded, keep session pages resumed so
+                // queued sends/replies keep moving (see SessionWebView).
+                ReplyEngine.keepSessionsAwake()
             }
         }, "musenger-host-watch").apply { isDaemon = true }.start()
     }

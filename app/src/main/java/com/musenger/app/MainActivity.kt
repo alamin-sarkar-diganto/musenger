@@ -63,6 +63,10 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         com.musenger.app.data.Notify.foreground = false
+        // v0.4.3: minimized != paused. Keep session pages awake and the
+        // foreground service up so queued sends/replies still go out.
+        com.musenger.app.data.ReplyEngine.keepSessionsAwake()
+        com.musenger.app.data.KeepAlive.ensure()
         if (!isChangingConfigurations && !Lock.locked) Lock.leftAt = SystemClock.elapsedRealtime()
     }
 
